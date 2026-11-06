@@ -27,6 +27,25 @@ import audio4cj.core.CorruptedFileException
  *   （最大 36 位的 UTF-8 式编码 + 32 位样本），从而**在构造上避免溢出**。
  * ========================================================================== */
 
+/// 前导零表：字节值 v 从最高位起连续 0 的个数。
+/// 0x80 -> 0、0x40 -> 1、0x01 -> 7、0x00 -> 8（快路径 rest 非零，不会用到 8）。
+/// 供 `readUnary` 按字节定位一元码终结位，避免逐位走 `readBits(1)` 全套检查。
+private func flacLeadZeroTable(): Array<Int64> {
+    let table = Array<Int64>(256, repeat: 8)
+    for (i in 1..256) {
+        var v = i
+        var lead: Int64 = 0
+        while ((v & 0x80) == 0) {
+            lead += 1
+            v = v << 1
+        }
+        table[i] = lead
+    }
+    table
+}
+
+private let FLAC_LEAD_ZERO: Array<Int64> = flacLeadZeroTable()
+
 /// 以 **MSB-first** 位序从字节数组读取定长与变长字段的游标。
 ///
 /// 越界一律抛 `CorruptedFileException`：截断的文件必须在解析阶段被明确拒绝，
@@ -132,25 +151,25 @@ protected class BitReader {
         }
 
         var value: UInt64 = 0
-        var left = count
-        while (left > 0) {
+        var rest = count
+        while (rest > 0) {
             let byteIndex = _pos / 8
-            let bitOffset = _pos % 8 // 0 表示该字节的最高位
-            let available = 8 - bitOffset // 该字节还能提供几位
-            let take = if (available < left) {
+            let byteOffset = _pos % 8 // 0 表示该字节的最高位
+            let available = 8 - byteOffset // 该字节还能提供几位
+            let take = if (available < rest) {
                 available
             } else {
-                left
+                rest
             }
 
             // 取出该字节从 bitOffset 开始、长度为 take 的位段（仍保持 MSB-first 语义）
-            let shift = 8 - bitOffset - take
+            let shift = 8 - byteOffset - take
             let mask = (UInt64(1) << UInt64(take)) - 1
             let chunk = (UInt64(_data[byteIndex]) >> UInt64(shift)) & mask
 
             value = (value << UInt64(take)) | chunk
             _pos += take
-            left -= take
+            rest -= take
         }
         value
     }
@@ -178,9 +197,35 @@ protected class BitReader {
 
     /// 读一元码：计数**连续的 0**，直到读到一个 1 为止（该 1 被消费），返回 0 的个数。
     ///
-    /// 不会死循环：位耗尽时会由 `readBit` 抛异常终止。
+    /// 快路径（剩余 ≥ 8 位时）：按字节扫描 —— 全 0 字节一次跳过，含终结 1 的字节
+    /// 用前导零表定位。Rice 残差是一元码密度最高的路径（实测约占整帧解码一半），
+    /// 旧实现每 1 位都要付一次 `readBits(1)` 的完整校验开销。
+    /// 剩余不足 8 位时退回逐位路径，保持与旧行为完全一致的截断异常语义。
+    ///
+    /// 不会死循环：位耗尽时由 `readBit` 抛异常终止。
     protected func readUnary(): Int64 {
         var count: Int64 = 0
+        while (remainingBits() >= 8) {
+            let byteIndex = _pos / 8
+            let bitOffset = _pos % 8 // 0 表示该字节的最高位
+
+            // 剩余位左移对齐到字节高位：位 p 的值位是 (7 - p)，左移 bitOffset 后
+            // 第一个未读位恰好落在值位 7 上 —— 这样才能直接用前导零表
+            // （若只用掩码 0xFF >> bitOffset，被掩掉的已读位会被误算成前导零）
+            let rest = (UInt64(_data[byteIndex]) << UInt64(bitOffset)) & UInt64(0xFF)
+            if (rest == 0) {
+                // 该字节剩余位全 0：整字节消费
+                let take = 8 - bitOffset
+                count += take
+                _pos += take
+            } else {
+                // rest 非零：前导零个数即终结 1 之前的 0 的个数
+                let lead = FLAC_LEAD_ZERO[Int64(rest)]
+                count += lead
+                _pos += lead + 1
+                return count
+            }
+        }
         while (!readBit()) {
             count += 1
         }
