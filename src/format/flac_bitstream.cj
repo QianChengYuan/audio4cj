@@ -3,7 +3,7 @@ package audio4cj.format
 import audio4cj.core.ClosedResourceException
 import audio4cj.core.CorruptedFileException
 import audio4cj.core.DecodeException
-import audio4cj.pcm.f32ToBytes
+import audio4cj.pcm.f32SliceToBytes
 import std.collection.ArrayList
 
 /* ============================================================================
@@ -190,6 +190,24 @@ protected class PureFlacKernel <: FlacDecodeKernel {
     /// pending：上一帧未能交付的交错 f32 样本，及其已读位置。
     private var _pending: Array<Float32> = Array<Float32>(0, repeat: 0.0)
     private var _pendingRead: Int64 = 0
+
+    /// 交付用复用缓冲：interleave 的目的地，随后经 `f32SliceToBytes`
+    /// 一趟转写字节视图。
+    ///
+    /// 【为什么复用而不是每帧新建】每帧 new 一个 blockSize*channels 的 f32
+    /// 数组是输出链最大的一笔重复分配（4096 块立体声 32 KiB/帧），分配的
+    /// 清零写也计入访存地板（flac_perf_micro_test 的 V2 记录）。容量只增
+    /// 不减，上界 = maxBlockSize*channels*4 字节（8 声道 32 位下 128 KiB），
+    /// 有界且与音频时长无关 —— 与字节窗口的内存承诺一致。
+    private var _scratch: Array<Float32> = Array<Float32>(0, repeat: 0.0)
+
+    /// 取容量 ≥ `n` 的复用缓冲（不足时扩容一次，之后原地复用）。
+    private func scratchFor(n: Int64): Array<Float32> {
+        if (_scratch.size < n) {
+            _scratch = Array<Float32>(n, repeat: 0.0)
+        }
+        _scratch
+    }
 
     /// 打开文件并解析元数据。数据损坏、容器不匹配或编码不受支持时抛异常。
     ///
@@ -555,22 +573,17 @@ protected class PureFlacKernel <: FlacDecodeKernel {
         var produced: Int64 = 0
         var byteOffset: Int64 = 0
 
-        // 1) 先交付 pending（上一帧的尾部）
+        // 1) 先交付 pending（上一帧的尾部）—— 直接从 pending 区间写字节视图，
+        //    不再复制出 slice 数组（输出链减趟）
         if (_pendingRead < _pending.size) {
             let available = (_pending.size - _pendingRead) / channels
             var take = want
             if (take > available) {
                 take = available
             }
-            let slice = Array<Float32>(take * channels, repeat: 0.0)
-            var i: Int64 = 0
-            while (i < take * channels) {
-                slice[i] = _pending[_pendingRead + i]
-                i += 1
-            }
-            writeF32(bytes, byteOffset, slice)
-            byteOffset += slice.size * PCM_BYTES_PER_SAMPLE
-            _pendingRead += slice.size
+            f32SliceToBytes(_pending, _pendingRead, take * channels, bytes, byteOffset)
+            byteOffset += take * channels * PCM_BYTES_PER_SAMPLE
+            _pendingRead += take * channels
             produced += take
             if (_pendingRead >= _pending.size) {
                 _pending = Array<Float32>(0, repeat: 0.0)
@@ -589,19 +602,22 @@ protected class PureFlacKernel <: FlacDecodeKernel {
             let startSample: Int64 = 0
             let needFrames = want - produced
             if (needFrames >= frame.blockSize) {
-                // 整帧交付
-                let chunk = Array<Float32>(total, repeat: 0.0)
+                // 整帧交付：interleave 进复用缓冲，一趟转写字节视图
+                // （此前是 新建 chunk → f32ToBytes 新建字节数组 → 逐字节拷贝，
+                //   共 4 趟访存 + 2 次分配；现为 2 趟 + 0 次）
+                let chunk = scratchFor(total)
                 interleave(frame, chunk, startSample, frame.blockSize)
-                writeF32(bytes, byteOffset, chunk)
-                byteOffset += chunk.size * PCM_BYTES_PER_SAMPLE
+                f32SliceToBytes(chunk, 0, total, bytes, byteOffset)
+                byteOffset += total * PCM_BYTES_PER_SAMPLE
                 produced += frame.blockSize
                 _deliveredFrames += frame.blockSize
             } else {
-                // 只交付前 needFrames 帧，其余留 pending
-                let head = Array<Float32>(needFrames * channels, repeat: 0.0)
+                // 只交付前 needFrames 帧，其余留 pending（复用同一 scratch）
+                let headLen = needFrames * channels
+                let head = scratchFor(headLen)
                 interleave(frame, head, 0, needFrames)
-                writeF32(bytes, byteOffset, head)
-                byteOffset += head.size * PCM_BYTES_PER_SAMPLE
+                f32SliceToBytes(head, 0, headLen, bytes, byteOffset)
+                byteOffset += headLen * PCM_BYTES_PER_SAMPLE
                 produced += needFrames
 
                 let rest = frame.blockSize - needFrames
@@ -818,16 +834,6 @@ protected class PureFlacKernel <: FlacDecodeKernel {
                 out[i * channels + ch] = Float32(frame.samples[ch][start + i]) / _scale
                 ch += 1
             }
-            i += 1
-        }
-    }
-
-    /// 把 f32 样本按位视角写入字节缓冲（保持与既有 f32 路径一致的字节序）。
-    private func writeF32(bytes: Array<UInt8>, offset: Int64, samples: Array<Float32>): Unit {
-        let raw = f32ToBytes(samples)
-        var i: Int64 = 0
-        while (i < raw.size) {
-            bytes[offset + i] = raw[i]
             i += 1
         }
     }

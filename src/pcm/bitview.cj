@@ -91,3 +91,37 @@ protected func f32ToBytes(samples: Array<Float32>): Array<UInt8> {
 
     out
 }
+
+/// 把 `src[srcStart .. srcStart+count)` 的 f32 **位表示**直接写入
+/// `dst[dstOffset .. dstOffset + count*4)` —— 不新建中间字节数组。
+///
+/// 【为什么要有这个变体】
+///   `f32ToBytes` 只能把**整段**转成**新建**的字节数组；解码内核的输出链
+///   需要"写进调用方缓冲的指定偏移"，此前只能"先转中间数组、再逐字节拷贝"
+///   —— 多出两趟访存与一次分配（FLAC 输出链实测最大的单趟，见
+///   `flac_perf_micro_test.cj` 的 V4 记录）。本函数一趟完成位复制，
+///   语义与 `f32ToBytes` 逐位一致（不做任何数值运算，无舍入风险）。
+///
+/// 前置条件：`srcStart >= 0` 且 `srcStart + count <= src.size`；
+/// `dstOffset >= 0` 且 `dstOffset + count*4 <= dst.size` —— 由调用方保证
+/// （解码内核的偏移全部由样本数 × 4 累计而来，天然满足）。
+protected func f32SliceToBytes(src: Array<Float32>, srcStart: Int64, count: Int64, dst: Array<UInt8>, dstOffset: Int64): Unit {
+    if (count <= 0) {
+        return
+    }
+
+    unsafe {
+        let srcRaw = acquireArrayRawData(src)
+        let dstRaw = acquireArrayRawData(dst)
+        let s = CPointer<UInt8>(srcRaw.pointer)
+        let d = CPointer<UInt8>(dstRaw.pointer)
+        let total = count * 4
+        var i: Int64 = 0
+        while (i < total) {
+            d.write(dstOffset + i, s.read(srcStart * 4 + i))
+            i += 1
+        }
+        releaseArrayRawData(dstRaw)
+        releaseArrayRawData(srcRaw)
+    }
+}
