@@ -102,11 +102,12 @@
   exclude = [
     # 仓库侧静态检查配置（cjlint 规则集）只服务于 CI，与已上架同类包形态一致。
     "/config",
-    # 内部工程文档（发布流程、编解码扩展评估、解码偏差定位评估）：
+    # 内部工程文档（发布流程、编解码扩展评估、解码偏差定位评估、musics 素质基准）：
     # 保留在仓库，不发往制品页。
     "/docs/release.md",
     "/docs/codec-expansion-assessment.md",
     "/docs/decode-deviation-localization-evaluation.md",
+    "/docs/music-quality-benchmark.md",
     "*.bak",          # 防御性：备份、编译中间产物与动态库一律不进包
     "*.cjo",
     "*.dll",

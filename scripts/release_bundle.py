@@ -137,6 +137,7 @@ FORBIDDEN = [
     ("docs/release.md", set()),  # 发布流程：内部工程文档
     ("docs/codec-expansion-assessment.md", set()),  # 编解码扩展评估：内部工程文档
     ("docs/decode-deviation-localization-evaluation.md", set()),  # 解码偏差定位评估：内部工程文档
+    ("docs/music-quality-benchmark.md", set()),  # musics 素质基准：内部工程文档
     # --- 依赖语料的用例：不随包 ---
     #   判据只有一条 —— **要不要素材**：这些文件需要 testdata/ 或 musics/，而素材
     #   是二进制、cjpm 官方规则不打包，留在包里只会变成守卫静默跳过的死用例。
