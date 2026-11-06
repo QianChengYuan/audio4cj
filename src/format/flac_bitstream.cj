@@ -484,7 +484,15 @@ protected class PureFlacKernel <: FlacDecodeKernel {
             flacPhaseFrameDone()
         }
 
+        let tCrc0 = if (MP3_PHASE.enabled) {
+            flacPhaseNow()
+        } else {
+            0
+        }
         verifyFrameCrc(startInWindow, frame.headerEndByte, frame.frameEndByte)
+        if (MP3_PHASE.enabled) {
+            flacPhaseAddCrc(flacPhaseNow() - tCrc0)
+        }
         _framesSinceReposition += 1
 
         // 游标推进到帧尾（帧体在 CRC-16 前已按规范字节对齐，这里再向上取整保险）

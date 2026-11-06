@@ -20,10 +20,12 @@ protected class FlacPhaseStats {
     var allocNs: Int64 = 0
     var subNs: Int64 = 0
     var residualNs: Int64 = 0
+    var crcNs: Int64 = 0
     var lastFrameNs: Int64 = 0
     var lastAllocNs: Int64 = 0
     var lastSubNs: Int64 = 0
     var lastResidualNs: Int64 = 0
+    var lastCrcNs: Int64 = 0
 }
 
 protected let FLAC_PHASE = FlacPhaseStats()
@@ -58,6 +60,12 @@ protected func flacPhaseAddResidual(delta: Int64): Unit {
     }
 }
 
+protected func flacPhaseAddCrc(delta: Int64): Unit {
+    if (MP3_PHASE.enabled) {
+        FLAC_PHASE.crcNs += delta
+    }
+}
+
 /// 每帧一次：累计并按间隔打印区间增量（与 MP3 的 PHASE 同构）。
 protected func flacPhaseFrameDone(): Unit {
     mp3PhaseTick()
@@ -81,12 +89,22 @@ protected func flacPhaseFrameDone(): Unit {
     let dRes = FLAC_PHASE.residualNs - FLAC_PHASE.lastResidualNs
     FLAC_PHASE.lastSubNs = FLAC_PHASE.subNs
     FLAC_PHASE.lastResidualNs = FLAC_PHASE.residualNs
+    let dCrc = FLAC_PHASE.crcNs - FLAC_PHASE.lastCrcNs
+    FLAC_PHASE.lastCrcNs = FLAC_PHASE.crcNs
     // 派生段：重建 = 子帧解 − 残差（Fixed/LPC 的预测循环 + wasted 还原）；
     // 帧头/对齐/CRC 读位/去相关 = 整帧 − 子帧解。
+    // 注意：frameNs 不含帧尾 CRC 校验（在流式层帧外计时），故 CRC 占比分母是
+    // 整帧 + CRC —— 这才是"CRC 单遍化"的真实收益天花板。
+    let pctCrc = if (dFrame + dCrc <= 0) {
+        0.0
+    } else {
+        100.0 * Float64(dCrc) / Float64(dFrame + dCrc)
+    }
     println(
         "FLACPHASE ${FLAC_PHASE.frames} 帧：整帧 ${dFrame / 1000} us、" +
             "子帧解 ${dSub / 1000} us（残差Rice ${dRes / 1000} us、重建 ${(dSub - dRes) / 1000} us）、" +
-            "大缓冲分配 ${dAlloc / 1000} us（占 ${pct}%）")
+            "大缓冲分配 ${dAlloc / 1000} us（占 ${pct}%）、" +
+            "CRC 校验 ${dCrc / 1000} us（占整帧+CRC ${pctCrc}%）")
 }
 
 /* ============================================================================
