@@ -18,8 +18,12 @@ protected class FlacPhaseStats {
     var frames: Int64 = 0
     var frameNs: Int64 = 0
     var allocNs: Int64 = 0
+    var subNs: Int64 = 0
+    var residualNs: Int64 = 0
     var lastFrameNs: Int64 = 0
     var lastAllocNs: Int64 = 0
+    var lastSubNs: Int64 = 0
+    var lastResidualNs: Int64 = 0
 }
 
 protected let FLAC_PHASE = FlacPhaseStats()
@@ -41,6 +45,19 @@ protected func flacAllocInt64(n: Int64): Array<Int64> {
     a
 }
 
+/// 段计时累计（默认零开销：未开启时只付一次布尔判断）。
+protected func flacPhaseAddSub(delta: Int64): Unit {
+    if (MP3_PHASE.enabled) {
+        FLAC_PHASE.subNs += delta
+    }
+}
+
+protected func flacPhaseAddResidual(delta: Int64): Unit {
+    if (MP3_PHASE.enabled) {
+        FLAC_PHASE.residualNs += delta
+    }
+}
+
 /// 每帧一次：累计并按间隔打印区间增量（与 MP3 的 PHASE 同构）。
 protected func flacPhaseFrameDone(): Unit {
     mp3PhaseTick()
@@ -60,9 +77,16 @@ protected func flacPhaseFrameDone(): Unit {
     } else {
         100.0 * Float64(dAlloc) / Float64(dFrame)
     }
+    let dSub = FLAC_PHASE.subNs - FLAC_PHASE.lastSubNs
+    let dRes = FLAC_PHASE.residualNs - FLAC_PHASE.lastResidualNs
+    FLAC_PHASE.lastSubNs = FLAC_PHASE.subNs
+    FLAC_PHASE.lastResidualNs = FLAC_PHASE.residualNs
+    // 派生段：重建 = 子帧解 − 残差（Fixed/LPC 的预测循环 + wasted 还原）；
+    // 帧头/对齐/CRC 读位/去相关 = 整帧 − 子帧解。
     println(
         "FLACPHASE ${FLAC_PHASE.frames} 帧：整帧 ${dFrame / 1000} us、" +
-            "其中大缓冲分配 ${dAlloc / 1000} us（占 ${pct}%）")
+            "子帧解 ${dSub / 1000} us（残差Rice ${dRes / 1000} us、重建 ${(dSub - dRes) / 1000} us）、" +
+            "大缓冲分配 ${dAlloc / 1000} us（占 ${pct}%）")
 }
 
 /* ============================================================================
@@ -310,6 +334,11 @@ private func parseSampleRateExtension(reader: BitReader, code: Int64): Unit {
 ///   溢出检查并抛出非库异常。这里显式设上界：合法 FLAC 的残差幅度受
 ///   位深约束，商不可能接近 2^30。
 private func decodeResidual(reader: BitReader, blockSize: Int64, predictorOrder: Int64): Array<Int64> {
+    let t0 = if (MP3_PHASE.enabled) {
+        flacPhaseNow()
+    } else {
+        0
+    }
     let method = Int64(reader.readBits(2))
     if (method > 1) {
         throw CorruptedFileException("FLAC 残差编码方法 ${method} 为保留值")
@@ -384,6 +413,9 @@ private func decodeResidual(reader: BitReader, blockSize: Int64, predictorOrder:
         }
         p += 1
     }
+    if (MP3_PHASE.enabled) {
+        flacPhaseAddResidual(flacPhaseNow() - t0)
+    }
     out
 }
 
@@ -393,6 +425,11 @@ private func decodeResidual(reader: BitReader, blockSize: Int64, predictorOrder:
 
 /// 解码一个子帧，返回长度 = blockSize 的**已去 wasted bits**的样本。
 private func decodeSubframe(reader: BitReader, bitsPerSample: Int64, blockSize: Int64): Array<Int64> {
+    let t0 = if (MP3_PHASE.enabled) {
+        flacPhaseNow()
+    } else {
+        0
+    }
     // 填充位必须为 0
     if (reader.readBits(1) != UInt64(0)) {
         throw CorruptedFileException("FLAC 子帧填充位非 0")
@@ -439,6 +476,9 @@ private func decodeSubframe(reader: BitReader, bitsPerSample: Int64, blockSize: 
             samples[i] = v << wasted
             i += 1
         }
+    }
+    if (MP3_PHASE.enabled) {
+        flacPhaseAddSub(flacPhaseNow() - t0)
     }
     samples
 }
