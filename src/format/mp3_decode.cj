@@ -137,6 +137,10 @@ protected class Mp3PhaseStats {
     /// 它与上面三段的关系是决定性的：整帧 ≈ 三段之和 ⇒ 残差在流层的循环里；
     /// 整帧 ≈ 墙钟 ⇒ 残差在 `mp3DecodeFrame` 内、但不在三段里。
     var frameNs: Int64 = 0
+    /// 哈夫曼内部细分：big_values 区（成对样点、树走 + 反量化）与 count1 区（四元组）。
+    /// 拆开的理由：两者密度/码表/反量化形态完全不同，只知合计无法决定先动哪段。
+    var bigNs: Int64 = 0
+    var cnt1Ns: Int64 = 0
     var lastDecodeNs: Int64 = 0
     var lastSynthNs: Int64 = 0
     var lastSideNs: Int64 = 0
@@ -146,6 +150,8 @@ protected class Mp3PhaseStats {
     var lastDctNs: Int64 = 0
     var lastLoopNs: Int64 = 0
     var lastFixNs: Int64 = 0
+    var lastBigNs: Int64 = 0
+    var lastCnt1Ns: Int64 = 0
 }
 
 protected let MP3_PHASE = Mp3PhaseStats()
@@ -183,6 +189,8 @@ protected func mp3PhaseFrameDone(): Unit {
     let dDct = MP3_PHASE.dctNs - MP3_PHASE.lastDctNs
     let dLoop = MP3_PHASE.loopNs - MP3_PHASE.lastLoopNs
     let dFix = MP3_PHASE.fixNs - MP3_PHASE.lastFixNs
+    let dBig = MP3_PHASE.bigNs - MP3_PHASE.lastBigNs
+    let dCnt1 = MP3_PHASE.cnt1Ns - MP3_PHASE.lastCnt1Ns
     MP3_PHASE.lastDecodeNs = MP3_PHASE.decodeNs
     MP3_PHASE.lastSynthNs = MP3_PHASE.synthNs
     MP3_PHASE.lastSideNs = MP3_PHASE.sideNs
@@ -192,6 +200,8 @@ protected func mp3PhaseFrameDone(): Unit {
     MP3_PHASE.lastDctNs = MP3_PHASE.dctNs
     MP3_PHASE.lastLoopNs = MP3_PHASE.loopNs
     MP3_PHASE.lastFixNs = MP3_PHASE.fixNs
+    MP3_PHASE.lastBigNs = MP3_PHASE.bigNs
+    MP3_PHASE.lastCnt1Ns = MP3_PHASE.cnt1Ns
     let total = dDec + dSyn + dSide
     let pct = if (total <= 0) {
         0.0
@@ -201,7 +211,8 @@ protected func mp3PhaseFrameDone(): Unit {
     // 微秒显示：`-O2` 下每 100 帧只有几毫秒，整数毫秒会把拆分全压成 0。
     // 合成侧三段（dct / 主循环 / 固定开销）之和应与 dSyn 基本相等 —— 差值是三层计时点之间的零头。
     println(
-        "PHASE ${MP3_PHASE.frames} 帧：频谱链 ${dDec / 1000} us（其中哈夫曼+反量化 ${dHuff / 1000} us、" +
+        "PHASE ${MP3_PHASE.frames} 帧：频谱链 ${dDec / 1000} us（其中哈夫曼+反量化 ${dHuff / 1000} us" +
+            "（bigValues ${dBig / 1000} us、count1 ${dCnt1 / 1000} us）、" +
             "变换链 ${dTrans / 1000} us）、合成 ${dSyn / 1000} us（其中 dctII ${dDct / 1000} us、" +
             "主循环 ${dLoop / 1000} us、固定开销 ${dFix / 1000} us）、旁信息+位池 ${dSide / 1000} us、" +
             "三段合计 ${total / 1000} us、**整帧调用 ${dFrame / 1000} us**" + "（频谱链占 ${pct}%）")
@@ -223,6 +234,18 @@ protected func mp3PhaseNow(): Int64 {
 protected func mp3PhaseAddHuff(delta: Int64): Unit {
     if (MP3_PHASE.enabled) {
         MP3_PHASE.huffNs += delta
+    }
+}
+
+protected func mp3PhaseAddBig(delta: Int64): Unit {
+    if (MP3_PHASE.enabled) {
+        MP3_PHASE.bigNs += delta
+    }
+}
+
+protected func mp3PhaseAddCnt1(delta: Int64): Unit {
+    if (MP3_PHASE.enabled) {
+        MP3_PHASE.cnt1Ns += delta
     }
 }
 
