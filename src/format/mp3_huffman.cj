@@ -611,8 +611,14 @@ protected func l3Huffman(dst: Array<Float64>, bs: Mp3Bits, grInfo: Mp3GrInfo, sc
 
     // 原为约 230 行的单体函数，现按频谱的两段拆为两个阶段函数（每 granule 各调
     // 一次，不在样本级热路径上引入调用开销）；阶段间的游标状态用元组传递。
+    // 两段分别计入 bigNs/cnt1Ns：两者的码表形态与反量化密度差很大，只知合计
+    // 无法决定先动哪段（哨兵未开时只有一次布尔判断）。
+    let tBig0 = mp3PhaseNow()
     let (bigValCnt, sfbIdx, scfIdx, dstOff, curOne) = l3HuffmanBigValues(dst, bc, grInfo, scf, sfb)
+    mp3PhaseAddBig(mp3PhaseNow() - tBig0)
+    let tCnt10 = mp3PhaseNow()
     l3HuffmanCount1(dst, bc, grInfo, scf, sfb, bigValCnt, sfbIdx, scfIdx, dstOff, curOne, layer3grLimit)
+    mp3PhaseAddCnt1(mp3PhaseNow() - tCnt10)
 
     // 【结尾为什么强行改 `bs.pos`】Huffman 循环可能因数据非法/越界而提前退出，但
     // **下一 granule 的数据一定从"本 granule 声明的长度处"开始**。所以结束时把位位置
@@ -641,6 +647,13 @@ private func l3HuffmanBigValues(
     var curOne: Float64 = 0.0 // 当前频带的标度因子（就地反量化用）
     var scfIdx: Int64 = 0
 
+    // 【为什么把两张全局表取到局部】`L3_HUFF_TABS` 与 `G_POW43` 是文件级 let，
+    //   内层每次下标都经模块级符号间接读取；取一次引用到局部后，内层只剩数组
+    //   下标本身。实测依据：把反量化的 G_POW43 下标临时换成常量，bigValues
+    //   −12.5%（整帧 −4%）—— 单次全局表读的成本高得出乎意料，故先消灭间接层。
+    let huffTabs = L3_HUFF_TABS
+    let pow43 = G_POW43
+
     while (bigValCnt > 0) {
         let tabNum = grInfo.tableSelect[ireg]
         var sfbCnt = grInfo.regionCount[ireg]
@@ -668,22 +681,22 @@ private func l3HuffmanBigValues(
                 var w: Int64 = 5
                 let rawPeek = bc.peek(w)
                 var idx1 = codebookOff + rawPeek
-                if (idx1 < 0 || idx1 >= L3_HUFF_TABS.size) {
+                if (idx1 < 0 || idx1 >= huffTabs.size) {
                     bigValCnt = 0
                     break
                 }
 
-                var leaf = L3_HUFF_TABS[idx1]
+                var leaf = huffTabs[idx1]
                 while (leaf < 0) {
                     bc.flush(w)
                     w = leaf & 7
                     let peek2 = bc.peek(w)
                     var idx2 = codebookOff + (peek2 - (leaf >> 3))
-                    if (idx2 < 0 || idx2 >= L3_HUFF_TABS.size) {
+                    if (idx2 < 0 || idx2 >= huffTabs.size) {
                         bigValCnt = 0
                         break
                     }
-                    leaf = L3_HUFF_TABS[idx2]
+                    leaf = huffTabs[idx2]
                 }
                 if (leaf < 0) {
                     break
@@ -715,7 +728,7 @@ private func l3HuffmanBigValues(
                             signbit = 0
                         }
                         let gi = 16 + lsb - 16 * signbit
-                        let powVal = G_POW43[gi]
+                        let powVal = pow43[gi]
                         let val = powVal * curOne
                         dst[dstOff] = val
                     }
