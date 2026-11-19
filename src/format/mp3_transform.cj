@@ -436,7 +436,9 @@ protected func l3Decode(h: Mp3Dec, s: Mp3Scratch, grInfo: Array<Mp3GrInfo>, nch:
     while (ch < nch) {
         let layer3grLimit = s.bs.pos + grInfo[ch].part23Length
 
+        let tScf0 = mp3PhaseNow()
         l3DecodeScalefactors(h.header, s.istPos[ch], s.bs, grInfo[ch], s.scf, ch)
+        mp3PhaseAddScf(mp3PhaseNow() - tScf0)
 
         let grbufForHuffman = s.grbuf.slice(576 * ch, s.grbuf.size - 576 * ch)
         // 子段计时（哨兵守卫 ⇒ 默认零开销）：哈夫曼码字解析 + 反量化。
@@ -447,11 +449,13 @@ protected func l3Decode(h: Mp3Dec, s: Mp3Scratch, grInfo: Array<Mp3GrInfo>, nch:
 
         ch = ch + 1
     }
+    let tStereo0 = mp3PhaseNow()
     if (hdrTestIStereo(h.header)) {
         l3IntensityStereo(s.grbuf, s.istPos[1], grInfo, h.header)
     } else if (hdrTestMsStereo(h.header)) {
         l3MidsideStereo(s.grbuf, 576)
     }
+    mp3PhaseAddStereo(mp3PhaseNow() - tStereo0)
     ch = 0
     while (ch < nch) {
         // 混合块低频段的长块子带数：默认为 2；MPEG2.5（本函数用采样率索引 2 判定）
@@ -473,9 +477,11 @@ protected func l3Decode(h: Mp3Dec, s: Mp3Scratch, grInfo: Array<Mp3GrInfo>, nch:
             aaBands = nLongBands - 1
 
             // 临时区借的是 s.syn（见函数头说明）；重排从"长块段之后"开始。
+            let tReorder0 = mp3PhaseNow()
             let grbufForReorder = s.grbuf.slice(576 * ch + nLongBands * 18, s.grbuf.size - (576 * ch + nLongBands * 18))
             l3Reorder(grbufForReorder, s.syn,
                 grInfo[ch].sfbtab.slice(grInfo[ch].nLongSfb, grInfo[ch].sfbtab.size - grInfo[ch].nLongSfb))
+            mp3PhaseAddReorder(mp3PhaseNow() - tReorder0)
         }
 
         // 子段计时：变换链（抗混叠 + IMDCT + 符号翻转）。

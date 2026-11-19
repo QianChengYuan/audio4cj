@@ -141,6 +141,11 @@ protected class Mp3PhaseStats {
     /// 拆开的理由：两者密度/码表/反量化形态完全不同，只知合计无法决定先动哪段。
     var bigNs: Int64 = 0
     var cnt1Ns: Int64 = 0
+    /// 频谱链内除哈夫曼/变换之外的环节（原本是 20.6% 的"未细分黑洞"）：
+    /// 标度因子解码、立体声处理（MS/强度）、短块重排。剩余差额即 slice 分配与循环开销。
+    var scfNs: Int64 = 0
+    var stereoNs: Int64 = 0
+    var reorderNs: Int64 = 0
     var lastDecodeNs: Int64 = 0
     var lastSynthNs: Int64 = 0
     var lastSideNs: Int64 = 0
@@ -152,6 +157,9 @@ protected class Mp3PhaseStats {
     var lastFixNs: Int64 = 0
     var lastBigNs: Int64 = 0
     var lastCnt1Ns: Int64 = 0
+    var lastScfNs: Int64 = 0
+    var lastStereoNs: Int64 = 0
+    var lastReorderNs: Int64 = 0
 }
 
 protected let MP3_PHASE = Mp3PhaseStats()
@@ -191,6 +199,9 @@ protected func mp3PhaseFrameDone(): Unit {
     let dFix = MP3_PHASE.fixNs - MP3_PHASE.lastFixNs
     let dBig = MP3_PHASE.bigNs - MP3_PHASE.lastBigNs
     let dCnt1 = MP3_PHASE.cnt1Ns - MP3_PHASE.lastCnt1Ns
+    let dScf = MP3_PHASE.scfNs - MP3_PHASE.lastScfNs
+    let dStereo = MP3_PHASE.stereoNs - MP3_PHASE.lastStereoNs
+    let dReorder = MP3_PHASE.reorderNs - MP3_PHASE.lastReorderNs
     MP3_PHASE.lastDecodeNs = MP3_PHASE.decodeNs
     MP3_PHASE.lastSynthNs = MP3_PHASE.synthNs
     MP3_PHASE.lastSideNs = MP3_PHASE.sideNs
@@ -202,6 +213,9 @@ protected func mp3PhaseFrameDone(): Unit {
     MP3_PHASE.lastFixNs = MP3_PHASE.fixNs
     MP3_PHASE.lastBigNs = MP3_PHASE.bigNs
     MP3_PHASE.lastCnt1Ns = MP3_PHASE.cnt1Ns
+    MP3_PHASE.lastScfNs = MP3_PHASE.scfNs
+    MP3_PHASE.lastStereoNs = MP3_PHASE.stereoNs
+    MP3_PHASE.lastReorderNs = MP3_PHASE.reorderNs
     let total = dDec + dSyn + dSide
     let pct = if (total <= 0) {
         0.0
@@ -210,10 +224,15 @@ protected func mp3PhaseFrameDone(): Unit {
     }
     // 微秒显示：`-O2` 下每 100 帧只有几毫秒，整数毫秒会把拆分全压成 0。
     // 合成侧三段（dct / 主循环 / 固定开销）之和应与 dSyn 基本相等 —— 差值是三层计时点之间的零头。
+    // 频谱链剩余项 = 频谱链 − 哈夫曼 − 变换 − 标度因子 − 立体声 − 重排：
+    // 主要是 grbuf 的 slice 分配拷贝与循环/分支开销（原先那 20.6% 的黑洞）。
+    let dOther = dDec - dHuff - dTrans - dScf - dStereo - dReorder
     println(
         "PHASE ${MP3_PHASE.frames} 帧：频谱链 ${dDec / 1000} us（其中哈夫曼+反量化 ${dHuff / 1000} us" +
             "（bigValues ${dBig / 1000} us、count1 ${dCnt1 / 1000} us）、" +
-            "变换链 ${dTrans / 1000} us）、合成 ${dSyn / 1000} us（其中 dctII ${dDct / 1000} us、" +
+            "变换链 ${dTrans / 1000} us、标度因子 ${dScf / 1000} us、立体声 ${dStereo / 1000} us、" +
+            "重排 ${dReorder / 1000} us、其余(slice等) ${dOther / 1000} us）、" +
+            "合成 ${dSyn / 1000} us（其中 dctII ${dDct / 1000} us、" +
             "主循环 ${dLoop / 1000} us、固定开销 ${dFix / 1000} us）、旁信息+位池 ${dSide / 1000} us、" +
             "三段合计 ${total / 1000} us、**整帧调用 ${dFrame / 1000} us**" + "（频谱链占 ${pct}%）")
 }
@@ -246,6 +265,24 @@ protected func mp3PhaseAddBig(delta: Int64): Unit {
 protected func mp3PhaseAddCnt1(delta: Int64): Unit {
     if (MP3_PHASE.enabled) {
         MP3_PHASE.cnt1Ns += delta
+    }
+}
+
+protected func mp3PhaseAddScf(delta: Int64): Unit {
+    if (MP3_PHASE.enabled) {
+        MP3_PHASE.scfNs += delta
+    }
+}
+
+protected func mp3PhaseAddStereo(delta: Int64): Unit {
+    if (MP3_PHASE.enabled) {
+        MP3_PHASE.stereoNs += delta
+    }
+}
+
+protected func mp3PhaseAddReorder(delta: Int64): Unit {
+    if (MP3_PHASE.enabled) {
+        MP3_PHASE.reorderNs += delta
     }
 }
 
