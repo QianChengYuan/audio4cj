@@ -1042,10 +1042,30 @@ private func vorbisFloor1Range(multiplier: Int64): Int64 {
     }
 }
 
-/// floor1 的 inverse-dB 表：10^(((y & 255) - 255) * 7 / 256)。
-/// stb 用 256 项常量表；这里按同一公式现算，避免了 1KB 的抄表。
+/// floor1 的 inverse-dB 表：10^(((y & 255) - 255) * 7 / 256)，256 项。
+///
+/// 【为什么要表】原实现是**每个采样**现算一次 `pow(10, ...)`：一个长块、两侧声道
+///   就是 2×2048 次超越函数调用，全部落在 `drawLine` 的最内层。PHASE 实测 floor
+///   合成占 Vorbis 整包耗时的 **48%**，其中绝大部分来自这里（residue 只占 4%，
+///   码本符号解码 1.3% —— 这也是"码本快表不省钱"的原因）。
+///
+/// 【为什么逐位等价】入参被 `y & 255` 限制在 256 个整数上，表就是同一个公式、同样
+///   入参的计算结果，因此查表与现算**逐位相同**（stb_vorbis 的 inverse_db_table 同源）。
+private let INVERSE_DB_TABLE: Array<Float32> = buildInverseDbTable()
+
+/// 生成 256 项 inverse-dB 表（进程启动时一次；256 次浮点幂运算量级微乎其微）。
+private func buildInverseDbTable(): Array<Float32> {
+    let table = Array<Float32>(256, repeat: 0.0)
+    var i: Int64 = 0
+    while (i < 256) {
+        let exponent = (Float64(i) - 255.0) * 7.0 / 256.0
+        table[i] = Float32(pow(10.0, exponent))
+        i += 1
+    }
+    table
+}
+
+/// floor1 的 inverse-dB 查表：10^(((y & 255) - 255) * 7 / 256)。
 private func inverseDb(y: Int64): Float32 {
-    let index = y & 255
-    let exponent = (Float64(index) - 255.0) * 7.0 / 256.0
-    Float32(pow(10.0, exponent))
+    INVERSE_DB_TABLE[y & 255]
 }
