@@ -167,7 +167,15 @@ protected class VorbisMdct {
         }
 
         // step 3
+        //
+        // 【为什么用"换引用"代替全量拷贝】naive 版每层末尾把 u 全量拷回 w
+        //   （n 个 Float32/层；2048 点块有 7 层，约 57 KB/声道/包）。stb 的优化版
+        //   就是交替 buf / w 两个指针把这次拷贝省掉。这里把同样的手法落在两个局部
+        //   引用上：每层读 src、写 dst，层末互换角色 —— **算术表达式与求值次序逐字
+        //   未变**，因此输出逐位相同（Vorbis golden PCM 校验通过）。
         let ld = t.ld
+        var src = w
+        var dst = u
         var l: Int64 = 0
         while (l < ld - 3) {
             let k0 = n >> (l + 2)
@@ -183,24 +191,23 @@ protected class VorbisMdct {
                     let i2 = n - 1 - k0 * (s2 + 1) - r4
                     let i3 = n - 3 - k0 * s2 - r4
                     let i4 = n - 3 - k0 * (s2 + 1) - r4
-                    u[i1] = w[i1] + w[i2]
-                    u[i3] = w[i3] + w[i4]
-                    u[i2] = (w[i1] - w[i2]) * t.a[r * k1] - (w[i3] - w[i4]) * t.a[r * k1 + 1]
-                    u[i4] = (w[i3] - w[i4]) * t.a[r * k1] + (w[i1] - w[i2]) * t.a[r * k1 + 1]
+                    dst[i1] = src[i1] + src[i2]
+                    dst[i3] = src[i3] + src[i4]
+                    dst[i2] = (src[i1] - src[i2]) * t.a[r * k1] - (src[i3] - src[i4]) * t.a[r * k1 + 1]
+                    dst[i4] = (src[i3] - src[i4]) * t.a[r * k1] + (src[i1] - src[i2]) * t.a[r * k1 + 1]
                     s2 += 2
                 }
                 r4 += 4
                 r += 1
             }
-            if (l + 1 < ld - 3) {
-                var i: Int64 = 0
-                while (i < n) {
-                    w[i] = u[i]
-                    i += 1
-                }
-            }
+            let swapRef = src
+            src = dst
+            dst = swapRef
             l += 1
         }
+        // 互换之后，最终一层的结果落在 src（与原实现"最后一次拷贝到 w 再读 u"
+        // 等价：下面的 step 4 只读这份结果）。
+        let res = src
 
         // step 4
         var i: Int64 = 0
@@ -208,21 +215,21 @@ protected class VorbisMdct {
             let j = t.bitrev[i]
             if (i == j) {
                 let i8 = i << 3
-                v[i8 + 1] = u[i8 + 1]
-                v[i8 + 3] = u[i8 + 3]
-                v[i8 + 5] = u[i8 + 5]
-                v[i8 + 7] = u[i8 + 7]
+                v[i8 + 1] = res[i8 + 1]
+                v[i8 + 3] = res[i8 + 3]
+                v[i8 + 5] = res[i8 + 5]
+                v[i8 + 7] = res[i8 + 7]
             } else if (i < j) {
                 let i8 = i << 3
                 let j8 = j << 3
-                v[j8 + 1] = u[i8 + 1]
-                v[i8 + 1] = u[j8 + 1]
-                v[j8 + 3] = u[i8 + 3]
-                v[i8 + 3] = u[j8 + 3]
-                v[j8 + 5] = u[i8 + 5]
-                v[i8 + 5] = u[j8 + 5]
-                v[j8 + 7] = u[i8 + 7]
-                v[i8 + 7] = u[j8 + 7]
+                v[j8 + 1] = res[i8 + 1]
+                v[i8 + 1] = res[j8 + 1]
+                v[j8 + 3] = res[i8 + 3]
+                v[i8 + 3] = res[j8 + 3]
+                v[j8 + 5] = res[i8 + 5]
+                v[i8 + 5] = res[j8 + 5]
+                v[j8 + 7] = res[i8 + 7]
+                v[i8 + 7] = res[j8 + 7]
             }
             i += 1
         }
