@@ -22,6 +22,55 @@ import std.collection.*
  *      `l3RestoreReservoir` 把它与本帧负载拼成解码用的主数据流。
  * ========================================================================== */
 
+// ---------------------------------------------------------------------------
+// IMDCT / 抗混叠的常数表（文件级 let）
+//
+// 【为什么必须是文件级】这些表原先是各函数内的数组字面量，每次调用都要重新
+//   分配并逐元素初始化 —— 抗混叠每 granule-声道一次、长块 IMDCT 每 granule-声道
+//   一次、短块 IMDCT 每个子带三次。变换链实测占 MP3 整帧 18.8%（见
+//   eval_work/prof/summary.md §11），这类"常数却每次重建"的开销直接计在里面。
+//   提到文件级与 mp3_huffman.cj 把码表提到文件级同源。
+// ---------------------------------------------------------------------------
+
+/// 抗混叠系数（8 对，来自规范）：[0] 余弦行、[1] 正弦行（见 l3Antialias）。
+private let L3_AA_TABS: Array<Array<Float64>> = [
+    [0.85749293, 0.88174200, 0.94962865, 0.98331459, 0.99551782, 0.99916056, 0.99989920, 0.99999316],
+    [0.51449576, 0.47173197, 0.31337745, 0.18191320, 0.09457419, 0.04096558, 0.01419856, 0.00369997] // cjlint-ignore !G.OTH.02 MP3 抗混叠系数，非敏感信息
+]
+
+/// IMDCT 窗表：[0] 长块窗、[1] 起始/结束块窗（见 l3ImdctGr）。
+private let L3_MDCT_WINDOW: Array<Array<Float64>> = [
+    [0.99904822, 0.99144486, 0.97629601, 0.95371695, 0.92387953, 0.88701083, 0.84339145, 0.79335334, 0.73727734,
+        0.04361938, 0.13052619, 0.21643961, 0.30070580, 0.38268343, 0.46174861, 0.53729961, 0.60876143, 0.67559021], // cjlint-ignore !G.OTH.02 MP3 窗函数系数，非敏感信息
+    [1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 0.99144486, 0.92387953, 0.79335334, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.13052619,
+        0.38268343, 0.60876143]
+]
+
+/// 36 点 IMDCT 的 9 点旋转系数（见 l3Imdct36）。
+private let L3_TWID9: Array<Float64> = [
+    0.73727734,
+    0.79335334,
+    0.84339145,
+    0.88701083,
+    0.92387953,
+    0.95371695,
+    0.97629601,
+    0.99144486,
+    0.99904822,
+    0.67559021,
+    0.60876143,
+    0.53729961,
+    0.46174861,
+    0.38268343,
+    0.30070580, // cjlint-ignore !G.OTH.02 MP3 蝶形旋转系数，非敏感信息
+    0.21643961,
+    0.13052619,
+    0.04361938
+]
+
+/// 12 点短块 IMDCT 的 3 点旋转系数（见 l3Imdct12）。
+private let L3_TWID3: Array<Float64> = [0.79335334, 0.92387953, 0.99144486, 0.60876143, 0.38268343, 0.13052619]
+
 /// 短块频谱重排："窗口优先" → "子带优先"。
 ///
 /// 码流里短块的频谱按 `[窗口][子带]` 排列（三个窗口各一段），而 IMDCT 需要
@@ -65,10 +114,7 @@ private func l3Reorder(grbuf: Array<Float64>, scratch: Array<Float64>, sfb: Arra
 /// 混合一次，写回时用 `[0]` 与 `[1]` 两个方向 —— 系数表只存一行，靠这两行读法
 /// 同时完成两个方向的加权。这是本函数看起来"读了两次同样的表"的原因。
 private func l3Antialias(grbuf: Array<Float64>, nbands: Int64): Unit {
-    let gAa: Array<Array<Float64>> = [
-        [0.85749293, 0.88174200, 0.94962865, 0.98331459, 0.99551782, 0.99916056, 0.99989920, 0.99999316],
-        [0.51449576, 0.47173197, 0.31337745, 0.18191320, 0.09457419, 0.04096558, 0.01419856, 0.00369997] // cjlint-ignore !G.OTH.02 MP3 抗混叠系数，非敏感信息
-    ]
+    let gAa = L3_AA_TABS
 
     var b: Int64 = 0
     var base: Int64 = 0
@@ -139,33 +185,16 @@ private func l3Dct39(y: Array<Float64>): Unit {
 /// 【窗口为什么由调用方传】长块、起始块、结束块用的是**不同的窗**（规范定义的
 /// 三种窗型），换窗只改这一个参数，函数体不必知道自己处理的是哪种块。
 private func l3Imdct36(grbuf: Array<Float64>, overlap: Array<Float64>, window: Array<Float64>, nbands: Int64): Unit {
-    let gTwid9: Array<Float64> = [
-        0.73727734,
-        0.79335334,
-        0.84339145,
-        0.88701083,
-        0.92387953,
-        0.95371695,
-        0.97629601,
-        0.99144486,
-        0.99904822,
-        0.67559021,
-        0.60876143,
-        0.53729961,
-        0.46174861,
-        0.38268343,
-        0.30070580, // cjlint-ignore !G.OTH.02 MP3 蝶形旋转系数，非敏感信息
-        0.21643961,
-        0.13052619,
-        0.04361938
-    ]
+    let gTwid9 = L3_TWID9
 
     var j: Int64 = 0
     var grOff: Int64 = 0
     var ovlOff: Int64 = 0
+    // co/si 提到子带循环外复用：两者在每轮循环里都是**全量重写**（9 个位置
+    // 分别由下面几行写满），故复用不改变结果，只省掉每子带两次分配。
+    var co = Array<Float64>(9, repeat: 0.0)
+    var si = Array<Float64>(9, repeat: 0.0)
     while (j < nbands) {
-        var co = Array<Float64>(9, repeat: 0.0)
-        var si = Array<Float64>(9, repeat: 0.0)
         co[0] = -grbuf[grOff + 0]
         si[0] = grbuf[grOff + 17]
         var i: Int64 = 0
@@ -226,7 +255,7 @@ private func l3Imdct12(x: Array<Float64>, dst: Array<Float64>, overlap: Array<Fl
     if (dst.size < 6 || overlap.size < 6) {
         return
     }
-    let gTwid3: Array<Float64> = [0.79335334, 0.92387953, 0.99144486, 0.60876143, 0.38268343, 0.13052619]
+    let gTwid3 = L3_TWID3
     var co = Array<Float64>(3, repeat: 0.0)
     var si = Array<Float64>(3, repeat: 0.0)
     l3Idct3(-x[0], x[6] + x[3], x[12] + x[9], co)
@@ -250,8 +279,9 @@ private func l3ImdctShort(grbuf: Array<Float64>, overlap: Array<Float64>, nbands
     var offG: Int64 = 0
     var offO: Int64 = 0
     var n = nbands
+    // tmp 提到子带循环外复用：每轮都由 `grbuf.slice(offG, 18).copyTo(tmp)` 全量覆盖。
+    var tmp = Array<Float64>(18, repeat: 0.0)
     while (n > 0) {
-        var tmp = Array<Float64>(18, repeat: 0.0)
         grbuf.slice(offG, 18).copyTo(tmp)
 
         overlap.slice(offO, 6).copyTo(grbuf.slice(offG, 6))
@@ -311,12 +341,7 @@ private func l3ChangeSignRange(grbuf: Array<Float64>, baseOff: Int64, bands: Int
 ///     短块自带窗（见 `l3Imdct12`），所以不需要第三行。
 /// 切片偏移里的 `18 *` 与 `9 *` 是"每子带 18 个样本、每子带 9 个重叠样本"。
 private func l3ImdctGr(grbuf: Array<Float64>, overlap: Array<Float64>, blockType: Int64, nLongBands: Int64): Unit {
-    let gMdctWindow: Array<Array<Float64>> = [
-        [0.99904822, 0.99144486, 0.97629601, 0.95371695, 0.92387953, 0.88701083, 0.84339145, 0.79335334, 0.73727734,
-            0.04361938, 0.13052619, 0.21643961, 0.30070580, 0.38268343, 0.46174861, 0.53729961, 0.60876143, 0.67559021], // cjlint-ignore !G.OTH.02 MP3 窗函数系数，非敏感信息
-        [1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 0.99144486, 0.92387953, 0.79335334, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.13052619,
-            0.38268343, 0.60876143]
-    ]
+    let gMdctWindow = L3_MDCT_WINDOW
 
     if (nLongBands != 0) {
         l3Imdct36(grbuf, overlap, gMdctWindow[0], nLongBands)
