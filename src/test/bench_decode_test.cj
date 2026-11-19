@@ -51,6 +51,13 @@ private let BD_MP3: String = "testdata/mp3/mp3_cbr_128k.mp3"
 ///   作为历史锚点（与当年 FFI 方案的对比口径不变）。
 private let BD_MP3_MIX: String = "testdata/mp3/mp3_mix_128k_20s.mp3"
 
+/// Vorbis（Ogg 封装）基准素材：取 testdata 里最大的一份 q8 立体声。
+///
+/// 【口径限制】素材只有约 2 秒，因此**不能**当吞吐口径用（文件级固定开销会被放大）；
+/// 它的用途是 Vorbis 侧改动的 A/B 与回归 —— 在那之前本基准对 Vorbis 完全没有覆盖，
+/// 任何 Ogg 相关的性能改动都只能靠猜。
+private let BD_VORBIS: String = "testdata/ogg/ogg_vorbis_q8.ogg"
+
 /// 累加器：让基准体的计算结果"有去处"，避免被优化掉。
 ///
 /// 基准不做断言，故只累加、不校验；也正是因此它必须是可变的文件级变量，
@@ -138,6 +145,14 @@ class BenchDecode {
         BD_SINK += bdDecodeAll(BD_MP3_MIX)
     }
 
+    /// Vorbis：本库第三条纯仓颉解码路径（码本 Huffman + floor1 + residue + MDCT）。
+    ///
+    /// 口径见 `BD_VORBIS` 的说明：素材短，只用于 A/B 与回归，不作吞吐结论。
+    @Bench
+    func vorbisDecodeAll() {
+        BD_SINK += bdDecodeAll(BD_VORBIS)
+    }
+
     // ------------------------------------------------------------------
     // 块大小敏感性：同一文件、不同块大小
     //
@@ -162,7 +177,8 @@ class BenchDecode {
         let fixtures = [
             (BD_WAV_16, "WAV 16-bit 立体声"),
             (BD_FLAC_16, "FLAC 16-bit 立体声"),
-            (BD_FLAC_24, "FLAC 24-bit 立体声")
+            (BD_FLAC_24, "FLAC 24-bit 立体声"),
+            (BD_VORBIS, "Vorbis q8 立体声")
         ]
         for ((path, name) in fixtures) {
             let frames = bdDecodeAll(path)

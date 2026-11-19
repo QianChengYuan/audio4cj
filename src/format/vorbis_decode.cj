@@ -163,6 +163,8 @@ protected class VorbisDecoderCore {
         if (packet.size == 0) {
             return None
         }
+        // 分段计时：首次调用时探测哨兵；未开启时下面每个阶段只有一次布尔判断。
+        vorbisPhaseTick()
         let br = VorbisBitReader(packet)
 
         // 音频包类型位必须为 0；为 1 的是头包，按规范忽略。
@@ -170,19 +172,56 @@ protected class VorbisDecoderCore {
             return None
         }
 
+        let phaseOn = VORBIS_PHASE.enabled
+        let tAll0 = if (phaseOn) {
+            vorbisPhaseNow()
+        } else {
+            0
+        }
+        var tSeg = tAll0
+
         let plan = parsePacketPlan(br)
         let mapping = _setup.mappings[plan.mappingIndex]
         let channels = _setup.channels
 
         let (zero, reallyZero) = decodeFloors(br, mapping)
+        if (phaseOn) {
+            let t1 = vorbisPhaseNow()
+            VORBIS_PHASE.floorNs += t1 - tSeg
+            tSeg = t1
+        }
 
         decodeResidues(br, mapping, zero, plan.n2)
         uncouple(mapping, plan.n2)
-        applyFloors(mapping, reallyZero, plan.n2)
-        inverseMdct(plan.n, channels, plan.blockFlag)
-        overlapAdd(plan, channels)
+        if (phaseOn) {
+            let t2 = vorbisPhaseNow()
+            VORBIS_PHASE.residueNs += t2 - tSeg
+            tSeg = t2
+        }
 
-        emitPcm(plan, channels)
+        applyFloors(mapping, reallyZero, plan.n2)
+        if (phaseOn) {
+            let t3 = vorbisPhaseNow()
+            VORBIS_PHASE.synthNs += t3 - tSeg
+            tSeg = t3
+        }
+
+        inverseMdct(plan.n, channels, plan.blockFlag)
+        if (phaseOn) {
+            let t4 = vorbisPhaseNow()
+            VORBIS_PHASE.mdctNs += t4 - tSeg
+            tSeg = t4
+        }
+
+        overlapAdd(plan, channels)
+        let out = emitPcm(plan, channels)
+        if (phaseOn) {
+            let t5 = vorbisPhaseNow()
+            VORBIS_PHASE.emitNs += t5 - tSeg
+            VORBIS_PHASE.totalNs += t5 - tAll0
+            vorbisPhasePacketDone()
+        }
+        out
     }
 
     /// 解析包头的 mode 选择与窗口几何（stb vorbis_decode_initial 的对应部分）。
