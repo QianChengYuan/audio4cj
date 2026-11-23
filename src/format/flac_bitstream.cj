@@ -209,6 +209,10 @@ protected class PureFlacKernel <: FlacDecodeKernel {
         _scratch
     }
 
+    /// 帧内整数工作缓冲池（见 flac_frame.cj 的 `FlacScratch`）。
+    /// 原先每帧要新建 5~7 个 blockSize 级 Int64 数组，FLACPHASE 实测占整帧约 11.5%。
+    private let _frameScratch = FlacScratch()
+
     /// 打开文件并解析元数据。数据损坏、容器不匹配或编码不受支持时抛异常。
     ///
     /// `oggWrapped` 由调用方（facade）传入 —— 容器已经探测过一次，
@@ -478,7 +482,7 @@ protected class PureFlacKernel <: FlacDecodeKernel {
         let startInWindow = _cursor - _windowFileOffset
         _reader.seekToBit(startInWindow * 8)
         let tFrame0 = flacPhaseNow()
-        let frame = decodeFrame(_reader, _info)
+        let frame = decodeFrame(_reader, _info, scratch: _frameScratch)
         if (MP3_PHASE.enabled) {
             FLAC_PHASE.frameNs += (flacPhaseNow() - tFrame0)
             flacPhaseFrameDone()

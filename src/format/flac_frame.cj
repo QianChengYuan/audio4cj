@@ -47,6 +47,45 @@ protected func flacAllocInt64(n: Int64): Array<Int64> {
     a
 }
 
+/// 帧内大缓冲池：**跨帧复用** blockSize 级工作数组，替代每帧 7 次 `Array` 分配。
+///
+/// 【为什么可以复用】`FlacFrame.samples` 只在流式层当前那一轮循环里被 interleave
+///   消费掉；pending 里存的是**已转换好的 f32**，不是这些整数数组。因此它们的生命
+///   周期严格限定在"一帧之内"，下一帧解码开始时可以整体归还。
+///
+/// 【怎么保证不串味】`decodeFrame` 开头 `reset()` 归还全部槽；帧内 `borrow(n)` 只返回
+///   **尚未借出且长度正好为 n** 的槽，不够就新建。按长度匹配（而不是按调用顺序）
+///   是为了避免"LPC 帧的 order 槽 与 FIXED 帧的 blockSize 槽 交替"时每帧重建一个大数组。
+///
+/// 【为什么不清零】各解码分支都会把 `[0, blockSize)` 写满（残差、CONSTANT、VERBATIM、
+///   预测重建都覆盖全段），长度不匹配的槽会被重建 —— 不存在"读到上一帧残留"的路径。
+protected class FlacScratch {
+    private var _bufs = ArrayList<Array<Int64>>()
+    private var _taken = ArrayList<Bool>()
+
+    protected func borrow(n: Int64): Array<Int64> {
+        var i: Int64 = 0
+        while (i < _bufs.size) {
+            if (!_taken[i] && _bufs[i].size == n) {
+                _taken[i] = true
+                return _bufs[i]
+            }
+            i += 1
+        }
+        _bufs.add(Array<Int64>(n, repeat: 0))
+        _taken.add(true)
+        _bufs[_bufs.size - 1]
+    }
+
+    protected func reset(): Unit {
+        var i: Int64 = 0
+        while (i < _taken.size) {
+            _taken[i] = false
+            i += 1
+        }
+    }
+}
+
 /// 段计时累计（默认零开销：未开启时只付一次布尔判断）。
 protected func flacPhaseAddSub(delta: Int64): Unit {
     if (MP3_PHASE.enabled) {
@@ -351,7 +390,7 @@ private func parseSampleRateExtension(reader: BitReader, code: Int64): Unit {
 ///   一元码在损坏文件上可能读出一个极大的商，`商 << 参数` 会撞上仓颉的
 ///   溢出检查并抛出非库异常。这里显式设上界：合法 FLAC 的残差幅度受
 ///   位深约束，商不可能接近 2^30。
-private func decodeResidual(reader: BitReader, blockSize: Int64, predictorOrder: Int64): Array<Int64> {
+private func decodeResidual(reader: BitReader, blockSize: Int64, predictorOrder: Int64, scratch: FlacScratch): Array<Int64> {
     let t0 = if (MP3_PHASE.enabled) {
         flacPhaseNow()
     } else {
@@ -378,7 +417,7 @@ private func decodeResidual(reader: BitReader, blockSize: Int64, predictorOrder:
         throw CorruptedFileException("FLAC 分区数 ${partitions} 无法整除块大小 ${blockSize}")
     }
 
-    let out = flacAllocInt64(blockSize)
+    let out = scratch.borrow(blockSize)
     var index: Int64 = 0
     var p: Int64 = 0
     while (p < partitions) {
@@ -442,7 +481,7 @@ private func decodeResidual(reader: BitReader, blockSize: Int64, predictorOrder:
 // ---------------------------------------------------------------------------
 
 /// 解码一个子帧，返回长度 = blockSize 的**已去 wasted bits**的样本。
-private func decodeSubframe(reader: BitReader, bitsPerSample: Int64, blockSize: Int64): Array<Int64> {
+private func decodeSubframe(reader: BitReader, bitsPerSample: Int64, blockSize: Int64, scratch: FlacScratch): Array<Int64> {
     let t0 = if (MP3_PHASE.enabled) {
         flacPhaseNow()
     } else {
@@ -467,16 +506,16 @@ private func decodeSubframe(reader: BitReader, bitsPerSample: Int64, blockSize: 
     }
 
     let samples = match (subframeType) {
-        case 0 => decodeConstant(reader, effectiveBits, blockSize)
-        case 1 => decodeVerbatim(reader, effectiveBits, blockSize)
-        case 8 => decodeFixed(reader, 0, effectiveBits, blockSize)
-        case 9 => decodeFixed(reader, 1, effectiveBits, blockSize)
-        case 10 => decodeFixed(reader, 2, effectiveBits, blockSize)
-        case 11 => decodeFixed(reader, 3, effectiveBits, blockSize)
-        case 12 => decodeFixed(reader, 4, effectiveBits, blockSize)
+        case 0 => decodeConstant(reader, effectiveBits, blockSize, scratch)
+        case 1 => decodeVerbatim(reader, effectiveBits, blockSize, scratch)
+        case 8 => decodeFixed(reader, 0, effectiveBits, blockSize, scratch)
+        case 9 => decodeFixed(reader, 1, effectiveBits, blockSize, scratch)
+        case 10 => decodeFixed(reader, 2, effectiveBits, blockSize, scratch)
+        case 11 => decodeFixed(reader, 3, effectiveBits, blockSize, scratch)
+        case 12 => decodeFixed(reader, 4, effectiveBits, blockSize, scratch)
         case _ =>
             if (subframeType >= 32) {
-                decodeLpc(reader, subframeType - 31, effectiveBits, blockSize)
+                decodeLpc(reader, subframeType - 31, effectiveBits, blockSize, scratch)
             } else {
                 throw CorruptedFileException("FLAC 子帧类型 ${subframeType} 为保留值")
             }
@@ -502,9 +541,9 @@ private func decodeSubframe(reader: BitReader, bitsPerSample: Int64, blockSize: 
 }
 
 /// CONSTANT 子帧：整块同一个值。
-private func decodeConstant(reader: BitReader, bitsPerSample: Int64, blockSize: Int64): Array<Int64> {
+private func decodeConstant(reader: BitReader, bitsPerSample: Int64, blockSize: Int64, scratch: FlacScratch): Array<Int64> {
     let value = reader.readSignedBits(bitsPerSample)
-    let out = flacAllocInt64(blockSize)
+    let out = scratch.borrow(blockSize)
     var i: Int64 = 0
     while (i < blockSize) {
         out[i] = value
@@ -514,8 +553,8 @@ private func decodeConstant(reader: BitReader, bitsPerSample: Int64, blockSize: 
 }
 
 /// VERBATIM 子帧：未压缩，逐样本位宽 = 位深。
-private func decodeVerbatim(reader: BitReader, bitsPerSample: Int64, blockSize: Int64): Array<Int64> {
-    let out = flacAllocInt64(blockSize)
+private func decodeVerbatim(reader: BitReader, bitsPerSample: Int64, blockSize: Int64, scratch: FlacScratch): Array<Int64> {
+    let out = scratch.borrow(blockSize)
     var i: Int64 = 0
     while (i < blockSize) {
         out[i] = reader.readSignedBits(bitsPerSample)
@@ -527,11 +566,11 @@ private func decodeVerbatim(reader: BitReader, bitsPerSample: Int64, blockSize: 
 /// FIXED 子帧：order 阶定系数预测 + 残差。
 ///
 /// 预测系数是固定的（0/1/2/3/4 阶），因此只需残差 + 前若干样本即可还原。
-private func decodeFixed(reader: BitReader, order: Int64, bitsPerSample: Int64, blockSize: Int64): Array<Int64> {
+private func decodeFixed(reader: BitReader, order: Int64, bitsPerSample: Int64, blockSize: Int64, scratch: FlacScratch): Array<Int64> {
     if (order > blockSize) {
         throw CorruptedFileException("FLAC FIXED 阶数 ${order} 超过块大小 ${blockSize}")
     }
-    let out = flacAllocInt64(blockSize)
+    let out = scratch.borrow(blockSize)
 
     // 前 order 个样本是原样存储的
     var i: Int64 = 0
@@ -540,7 +579,7 @@ private func decodeFixed(reader: BitReader, order: Int64, bitsPerSample: Int64, 
         i += 1
     }
 
-    let residual = decodeResidual(reader, blockSize, order)
+    let residual = decodeResidual(reader, blockSize, order, scratch)
 
     i = order
     while (i < blockSize) {
@@ -566,7 +605,7 @@ private func decodeFixed(reader: BitReader, order: Int64, bitsPerSample: Int64, 
 }
 
 /// LPC 子帧：order 阶线性预测，系数显式存储在帧内。
-private func decodeLpc(reader: BitReader, order: Int64, bitsPerSample: Int64, blockSize: Int64): Array<Int64> {
+private func decodeLpc(reader: BitReader, order: Int64, bitsPerSample: Int64, blockSize: Int64, scratch: FlacScratch): Array<Int64> {
     if (order > blockSize) {
         throw CorruptedFileException("FLAC LPC 阶数 ${order} 超过块大小 ${blockSize}")
     }
@@ -574,7 +613,7 @@ private func decodeLpc(reader: BitReader, order: Int64, bitsPerSample: Int64, bl
         throw CorruptedFileException("FLAC LPC 阶数 ${order} 超过规范上限 32")
     }
 
-    let out = flacAllocInt64(blockSize)
+    let out = scratch.borrow(blockSize)
 
     // 前 order 个样本原样存储
     var i: Int64 = 0
@@ -594,14 +633,14 @@ private func decodeLpc(reader: BitReader, order: Int64, bitsPerSample: Int64, bl
     let shift = reader.readSignedBits(5)
 
     // 系数：共 order 个，每个 precision 位有符号
-    let coef = flacAllocInt64(order)
+    let coef = scratch.borrow(order)
     i = 0
     while (i < order) {
         coef[i] = reader.readSignedBits(precision)
         i += 1
     }
 
-    let residual = decodeResidual(reader, blockSize, order)
+    let residual = decodeResidual(reader, blockSize, order, scratch)
 
     i = order
     while (i < blockSize) {
@@ -694,7 +733,9 @@ private func subframeBits(bitsPerSample: Int64, channelAssignment: Int64, channe
 /// 【防护点 6：声道去相关前的通道数一致性】
 ///   子帧数量由帧头的 channelAssignment 决定，与 STREAMINFO 的声道数不一致
 ///   属于结构损坏，直接拒绝。
-protected func decodeFrame(reader: BitReader, info: FlacStreamInfo): FlacFrame {
+protected func decodeFrame(reader: BitReader, info: FlacStreamInfo, scratch!: FlacScratch = FlacScratch()): FlacFrame {
+    // 归还上一帧借出的缓冲（默认参数场景 = 每次新建池，等价于原来的"每帧分配"）
+    scratch.reset()
     let header = parseFrameHeader(reader, info)
 
     if (header.channels != info.channels) {
@@ -706,7 +747,7 @@ protected func decodeFrame(reader: BitReader, info: FlacStreamInfo): FlacFrame {
     var ch: Int64 = 0
     while (ch < header.channels) {
         let bits = subframeBits(header.bitsPerSample, header.channelAssignment, ch)
-        raw.add(decodeSubframe(reader, bits, header.blockSize))
+        raw.add(decodeSubframe(reader, bits, header.blockSize, scratch))
         ch += 1
     }
 
@@ -725,7 +766,7 @@ protected func decodeFrame(reader: BitReader, info: FlacStreamInfo): FlacFrame {
     let _ = reader.readBits(16)
     let frameEndByte = reader.bitPosition() / 8
 
-    let samples = applyChannelDecorrelation(raw, header)
+    let samples = applyChannelDecorrelation(raw, header, scratch)
     FlacFrame(
         header.blockSize,
         header.channels,
@@ -746,7 +787,8 @@ protected func decodeFrame(reader: BitReader, info: FlacStreamInfo): FlacFrame {
 /// 编码器把该位存进了 side 的最低位 —— 这是最容易写错的一处。
 private func applyChannelDecorrelation(
     raw: ArrayList<Array<Int64>>,
-    header: FlacFrameHeader
+    header: FlacFrameHeader,
+    scratch: FlacScratch
 ): ArrayList<Array<Int64>> {
     if (header.channelAssignment <= 7) {
         // 独立声道，无需还原
@@ -760,8 +802,8 @@ private func applyChannelDecorrelation(
     let a = raw[0]
     let b = raw[1]
     let n = header.blockSize
-    let left = flacAllocInt64(n)
-    let right = flacAllocInt64(n)
+    let left = scratch.borrow(n)
+    let right = scratch.borrow(n)
 
     var i: Int64 = 0
     while (i < n) {
