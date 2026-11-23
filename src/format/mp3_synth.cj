@@ -599,13 +599,26 @@ private func synth(xl: Array<Float64>, dstl: Array<Float32>, nch: Int64, lins: A
 /// 立体声则两路都是真实数据，必须逐个保留 —— 这就是末尾那个 `nch == 1` 分支的来由。
 protected func synthGranule(qmfState: Array<Float64>, grbuf: Array<Float64>, nbands: Int64, nch: Int64,
     pcm: Array<Float32>, lins: Array<Float64>): Array<Float64> {
-    var pcmSize = 1152 * nch
+    // 本 granule 真正写出的样本数：逐子带 `synth` 一次产 32 个样本/声道。
+    // 【为什么不再是 1152 * nch】1152 是**整帧**（Layer3 为 2 granule、Layer1/2 为 3 个
+    //   384 样本块）的长度。按整帧算时，Layer3 的 igr=0 会把 576 个真实样本连同 576 个
+    //   零一起拷进调用方缓冲 —— 后半段随即被 igr=1 的真实样本覆盖，属纯账目开销。
+    let pcmSize = 32 * nch * nbands
     // 子段计时（哨兵守卫，默认零开销）：把合成段拆成三块 ——
     //   fixNs  = 每 granule 的固定开销（pcmBuffer 分配 + 状态拷入 + 拷出与状态回写，三段累计）
     //   dctNs  = dctII 循环
     //   loopNs = synth 主循环（逐子带）
     let tFix0 = mp3PhaseNow()
-    var pcmBuffer = Array<Float32>(pcmSize, repeat: 0.0)
+    // 【直写】调用方缓冲够长时直接写进 pcm，省掉每 granule 一次 `Array` 分配（4.6 KB/ch）
+    // 与一次全量拷出。逐位等价：两种路径下被写入的绝对位置与内容完全相同 —— 不直写时
+    // 只有 [0, pcmSize) 会被拷回，直写时也只有这一段被写；缓冲更短（调用方只给了半帧）
+    // 时仍走原路径，`copySize` 的截断语义保持不变。
+    let direct = pcm.size >= pcmSize
+    let pcmBuffer = if (direct) {
+        pcm
+    } else {
+        Array<Float32>(pcmSize, repeat: 0.0)
+    }
     mp3PhaseAddFix(mp3PhaseNow() - tFix0)
 
     let tDct0 = mp3PhaseNow()
@@ -636,8 +649,10 @@ protected func synthGranule(qmfState: Array<Float64>, grbuf: Array<Float64>, nba
     mp3PhaseAddLoop(mp3PhaseNow() - tLoop0)
 
     let tFix2 = mp3PhaseNow()
-    let copySize = min(pcmSize, pcm.size)
-    pcmBuffer.copyTo(pcm, 0, 0, copySize)
+    if (!direct) {
+        let copySize = min(pcmSize, pcm.size)
+        pcmBuffer.copyTo(pcm, 0, 0, copySize)
+    }
 
     if (nch == 1) {
         var qi: Int64 = 0
