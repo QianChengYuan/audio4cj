@@ -247,6 +247,15 @@ protected func mp3PhaseFrameDone(): Unit {
 private let MP3_PHASE_BASE = MonoTime.now()
 
 protected func mp3PhaseNow(): Int64 {
+    // 【先判后取】与 Vorbis 侧同口径：哨兵未开启时直接返回 0，**不读时钟**。
+    // 这些读数在计时关闭时本来就会被 `mp3PhaseAdd*` 丢弃，取出来纯属白花 ——
+    // 单次 `MonoTime.now()` 实测 53 ns（2026-11-23 微基准，2×10^6 次循环），
+    // 调用点在哈夫曼 / 变换链 / 合成里每帧合计几十次。
+    // 实测（同进程 15 轮解码 mp3_mix_128k_20s，去极值均值，两侧交替）：
+    // 先取后判 41 894 / 42 229 µs → 先判后取 40 860 / 39 453 µs，约 −4.5%。
+    if (!MP3_PHASE.enabled) {
+        return 0
+    }
     (MonoTime.now() - MP3_PHASE_BASE).toNanoseconds()
 }
 
