@@ -133,6 +133,12 @@ protected class Mp3PhaseStats {
     /// 单列出来是为了**归因**：两阶段（频谱链 + 合成）之外还有一笔可观的墙钟差额，
     /// 这笔差额到底落在这里、还是落在门面/调用方，只能靠量。
     var sideNs: Int64 = 0
+    /// 旁信息段内部拆分（`sideNs` 三段）：
+    /// `sideInfoNs` = `l3ReadSideInfo`（位解析）；`restoreNs` = 位池尾部 + 本帧负载拼装；
+    /// `saveNs` = 把未消费尾部存回位池。都是纯字节搬运，量清才知道值不值得动。
+    var sideInfoNs: Int64 = 0
+    var restoreNs: Int64 = 0
+    var saveNs: Int64 = 0
     /// **整帧调用**（`mp3DecodeFrame` 整函数，由流层 `nextPacket` 计时）。
     /// 它与上面三段的关系是决定性的：整帧 ≈ 三段之和 ⇒ 残差在流层的循环里；
     /// 整帧 ≈ 墙钟 ⇒ 残差在 `mp3DecodeFrame` 内、但不在三段里。
@@ -149,6 +155,9 @@ protected class Mp3PhaseStats {
     var lastDecodeNs: Int64 = 0
     var lastSynthNs: Int64 = 0
     var lastSideNs: Int64 = 0
+    var lastSideInfoNs: Int64 = 0
+    var lastRestoreNs: Int64 = 0
+    var lastSaveNs: Int64 = 0
     var lastFrameNs: Int64 = 0
     var lastHuffNs: Int64 = 0
     var lastTransNs: Int64 = 0
@@ -191,6 +200,9 @@ protected func mp3PhaseFrameDone(): Unit {
     let dDec = MP3_PHASE.decodeNs - MP3_PHASE.lastDecodeNs
     let dSyn = MP3_PHASE.synthNs - MP3_PHASE.lastSynthNs
     let dSide = MP3_PHASE.sideNs - MP3_PHASE.lastSideNs
+    let dSideInfo = MP3_PHASE.sideInfoNs - MP3_PHASE.lastSideInfoNs
+    let dRestore = MP3_PHASE.restoreNs - MP3_PHASE.lastRestoreNs
+    let dSave = MP3_PHASE.saveNs - MP3_PHASE.lastSaveNs
     let dFrame = MP3_PHASE.frameNs - MP3_PHASE.lastFrameNs
     let dHuff = MP3_PHASE.huffNs - MP3_PHASE.lastHuffNs
     let dTrans = MP3_PHASE.transNs - MP3_PHASE.lastTransNs
@@ -205,6 +217,9 @@ protected func mp3PhaseFrameDone(): Unit {
     MP3_PHASE.lastDecodeNs = MP3_PHASE.decodeNs
     MP3_PHASE.lastSynthNs = MP3_PHASE.synthNs
     MP3_PHASE.lastSideNs = MP3_PHASE.sideNs
+    MP3_PHASE.lastSideInfoNs = MP3_PHASE.sideInfoNs
+    MP3_PHASE.lastRestoreNs = MP3_PHASE.restoreNs
+    MP3_PHASE.lastSaveNs = MP3_PHASE.saveNs
     MP3_PHASE.lastFrameNs = MP3_PHASE.frameNs
     MP3_PHASE.lastHuffNs = MP3_PHASE.huffNs
     MP3_PHASE.lastTransNs = MP3_PHASE.transNs
@@ -233,7 +248,8 @@ protected func mp3PhaseFrameDone(): Unit {
             "变换链 ${dTrans / 1000} us、标度因子 ${dScf / 1000} us、立体声 ${dStereo / 1000} us、" +
             "重排 ${dReorder / 1000} us、其余(slice等) ${dOther / 1000} us）、" +
             "合成 ${dSyn / 1000} us（其中 dctII ${dDct / 1000} us、" +
-            "主循环 ${dLoop / 1000} us、固定开销 ${dFix / 1000} us）、旁信息+位池 ${dSide / 1000} us、" +
+            "主循环 ${dLoop / 1000} us、固定开销 ${dFix / 1000} us）、旁信息+位池 ${dSide / 1000} us" +
+            "（其中旁信息 ${dSideInfo / 1000} us、位池拼装 ${dRestore / 1000} us、位池保存 ${dSave / 1000} us）、" +
             "三段合计 ${total / 1000} us、**整帧调用 ${dFrame / 1000} us**" + "（频谱链占 ${pct}%）")
 }
 
@@ -406,6 +422,7 @@ protected func mp3DecodeFrame(dec: Mp3Dec, mp3: Array<UInt8>, mp3Bytes: Int64, p
             mp3DecInit(dec);
             return 0
         }
+        let tSideMid = MonoTime.now()
         let ok = l3RestoreReservoir(dec, bsFrame, scratch, mainDataBegin)
         let tSide1 = MonoTime.now()
         if (ok != 0) {
@@ -438,7 +455,12 @@ protected func mp3DecodeFrame(dec: Mp3Dec, mp3: Array<UInt8>, mp3Bytes: Int64, p
         let tSave0 = MonoTime.now()
         l3SaveReservoir(dec, scratch)
         if (MP3_PHASE.enabled) {
-            MP3_PHASE.sideNs += (tSide1 - tSide0).toNanoseconds() + (MonoTime.now() - tSave0).toNanoseconds()
+            let tSave1 = MonoTime.now()
+            MP3_PHASE.sideInfoNs += (tSideMid - tSide0).toNanoseconds()
+            MP3_PHASE.restoreNs += (tSide1 - tSideMid).toNanoseconds()
+            MP3_PHASE.saveNs += (tSave1 - tSave0).toNanoseconds()
+            // sideNs 的定义保持不变（= 旁信息 + 拼装 + 保存），历史数据仍可直接对比
+            MP3_PHASE.sideNs += (tSide1 - tSide0).toNanoseconds() + (tSave1 - tSave0).toNanoseconds()
         }
         return ok * hdrFrameSamples(dec.header)
     } else {
