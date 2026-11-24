@@ -104,8 +104,9 @@
 | 项 | 方法 | 现状 |
 |---|---|---|
 | CPU 时间 | 参照侧：ffmpeg 自报 `utime` / 进程内墙钟；本库侧：D4 的墙钟口径 + `cjpm bench`（唯一可信门槛口径） | 设施已有 |
-| 峰值内存 | 仓库侧**尚无进程内采集手段**；外部采样：导出运行期间轮询 `Get-Process` 的 `PeakWorkingSet64`（PowerShell）。**先补采集，再谈数字** | 未量化（README「诚实标注 1」同口径），本基准只规定方法 |
-| 流式内存恒定性 | 最大 FLAC 曲目 `stream()` 分块导出 vs `readAll()` 路径对比 | 归入峰值内存采样一并观察 |
+| 播放场景 CPU 占用率 | `scripts/diag/resource_probe.py` 的 `pace` 模式：按 1× 节奏消费，外部采 `TotalProcessorTime`，占用率 = CPU 时间 / 墙钟（单核百分比，扣 `noop` 基线） | 已落地；数字落 `eval_work/reports/`，随机器与素材变化，不在此固化 |
+| 峰值内存 | 同上工具的 `stream` / `readall` 两条路径：外部轮询 `PeakWorkingSet64`（`scripts/diag/resource_sampler.ps1`） | 已落地（此前"无进程内采集手段"的结论作废 —— 改为操作系统侧计数） |
+| 流式内存恒定性 | `stream()` 与 `readAll()` 的峰值对照：前者应与文件长度无关，后者随文件增长属预期 | 已由上面的两条路径覆盖 |
 
 ## 五、判定规则与报告产物
 
@@ -168,7 +169,11 @@ python scripts/diag/music_eval.py all    [--only 关键字]          # scan→re
      对本库不利）；且本机 cjpm 空清单基线约 30 s，占单条墙钟 90%+，逐条结果标
      `confidence: low`，**倍速数字只作量级参考**，不可引用为结论 —— 可信门槛口径
      仍是 `cjpm bench`。FLAC 全曲约 30–560× 实时（含大文件写盘）、MP3 数字噪声大。
-   - **鲁棒 / 资源（robustness / resource）**：未实现 / 未采集。
+   - **鲁棒（robustness = notImplemented）**：未实现。
+  - **资源（resource）**：已补独立采集设施 `scripts/diag/resource_probe.py`（负载由
+    `src/test/diag_resource_probe_test.cj` 提供），**不并入本报告的 `coverage`** ——
+    它每次都现场采样（CPU 占用、峰值内存），数字随机器与素材变化，落
+    `eval_work/reports/resource_probe.{json,md}`，不在文档里固化。
    - **踩坑记录（对齐）**：MP3 两路帧数不同，对齐窗口必须**同起点**截取；各自以中点
      取窗会把长度差的一半混进 lag，残差假高到 +3 dB（看似"解码全错"，实为对齐 bug）。
      详见 `music_eval.py` 的 `_mid_window_pair` 注释。
