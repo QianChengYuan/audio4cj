@@ -295,11 +295,21 @@ private func l3ApplyGainOffsets(gr: Mp3GrInfo, scfShift: Int64, iscf: Array<Int6
 
 protected func l3DecodeScalefactors(hdr: Array<UInt8>, istPos: Array<UInt8>, bs: Mp3Bits, gr: Mp3GrInfo,
     scf: Array<Float64>, ch: Int64): Unit {
-    // 整体清零（理由见函数头）：不是"顺手清理"，而是正确性必需。
-    var resetI: Int64 = 0
-    while (resetI < istPos.size) {
-        istPos[resetI] = UInt8(0)
-        resetI = resetI + 1
+    // 清零（防跨帧残留）：只在**本 granule 没有任何 scfsi 复用**时做。
+    //
+    // 为什么必须加这个条件：`istPos` 是这个声道**跨 granule 共享**的数组，
+    // `l3ReadScalefactors` 在 scfsi 复用分支里正是从它取回 granule 0 的标度因子
+    // （见那里的 `scf[scfOff + t] = istVal`）。若无条件清零，granule 1 复用到的
+    // 就是全 0 —— 标度因子变成 0 意味着"该带不衰减"，PCM 侧表现为**该带幅度凭空
+    // 放大**（实测差值 4~13 dB，集中在少数 sfb、且只出现在帧内第 2 个 granule）。
+    // granule 0 的 scfsi 恒为 0（见 `l3ReadSideInfo`），所以这一条件同时保证了
+    // "每帧开始时清一次"，跨帧残留仍然被清掉。
+    if (gr.scfsi == 0) {
+        var resetI: Int64 = 0
+        while (resetI < istPos.size) {
+            istPos[resetI] = UInt8(0)
+            resetI = resetI + 1
+        }
     }
     // 行选择 = 块类型：长块 → 0、混合块 → 1、纯短块 → 2。
     // （有短块就 +1；若连长块部分都没有，说明是纯短块，再 +1。）
@@ -316,28 +326,11 @@ protected func l3DecodeScalefactors(hdr: Array<UInt8>, istPos: Array<UInt8>, bs:
     let (scfSize, scfPartition, scfsi) = l3ScfLayout(hdr, gr, ch, idxVal)
     l3ReadScalefactors(iscf, istPos, scfSize, scfPartition, bs, scfsi)
 
+    // 增益偏移（短块 subblock_gain / MPEG1 preflag）只在这里施加**一次**：
+    // 此前下面还留着一段同逻辑的内联代码，使同一组增益被二次施加（相关频带二次衰减），
+    // 是真实素材 MP3 残差 −30 dB 量级的根因之一（2026-11-25 修复，勿再内联一份）。
     l3ApplyGainOffsets(gr, scfShift, iscf)
 
-    // 短块：每个窗口有自己的"公共增益"（subblock_gain），它不逐带写进比特流，
-    // 而是加进标度因子的**指数**里。3 个窗口交错，故按 ii、ii+1、ii+2 各加一项；
-    // `sh = 3 - scfShift` 把增益对齐到当前指数刻度（scalefac_scale 会让刻度变 2 倍）。
-    if (gr.nShortSfb != 0) {
-        let sh = 3 - scfShift
-        var ii: Int64 = 0
-        while (ii < gr.nShortSfb) {
-            iscf[gr.nLongSfb + ii + 0] = iscf[gr.nLongSfb + ii + 0] + (gr.subblockGain[0] << sh)
-            iscf[gr.nLongSfb + ii + 1] = iscf[gr.nLongSfb + ii + 1] + (gr.subblockGain[1] << sh)
-            iscf[gr.nLongSfb + ii + 2] = iscf[gr.nLongSfb + ii + 2] + (gr.subblockGain[2] << sh)
-            ii = ii + 3
-        }
-    } else if (gr.preflag != 0) {
-        let gPreamp: Array<Int64> = [1, 1, 1, 1, 2, 2, 3, 3, 3, 2]
-        var t: Int64 = 0
-        while (t < 10) {
-            iscf[11 + t] = iscf[11 + t] + gPreamp[t]
-            t = t + 1
-        }
-    }
     // MS 立体声的定标：指数单位是 1/4 位，故"减 2"= 整体乘 1/√2。
     // 这一项与 mp3_stereo.cj 里强度立体声分支的 `s = √2` 是**配对**的：
     // 反量化时按 MS 打一个 1/√2，强度重建时再乘回来。

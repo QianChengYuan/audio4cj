@@ -157,15 +157,16 @@ python scripts/diag/music_eval.py all    [--only 关键字]          # scan→re
 
 ## 七、口径纪律与当前状态（诚实标注）
 
-1. **实测状态（2026-11-04，全量 30 条，报告见 `eval_work/music/reports/`，数字以 JSON 为准）**：
-   - **精度/保真（accuracy / fidelity = measured）**：FLAC 全部 `PASS`（与 ffmpeg、
-     libsndfile 双参照**逐位相同**）；MP3 全部 `OUTLIER`（条数与逐条残差见
-     `eval_work/music/reports/music_eval.json`）。
-     **2026-11-24 全量复测：MP3 仍全部 `OUTLIER`**，残差 −28.6 ~ −41.1 dB，与 2026-11-04
-     首测（−29 ~ −41 dB）同量级 —— 期间修掉的 count1 掩码回绕 / 频带游标两处缺陷
-     （见 `src/format/mp3_huffman.cj` 的注释）**没有消除真实素材上的残差**。
-     最差频带分布：8–11k 为主、11–16k 次之，**另有 3 条落在 2–4k** —— 这推翻了"纯高频衰减"
-     的假设，同一批素材里存在更宽的偏差，下一步应按 `localize.py` 的响段定位回到内核。
+1. **实测状态（2026-11-25 全量复测，30 条，报告见 `eval_work/music/reports/`，数字以 JSON 为准）**：
+   - **精度/保真（accuracy / fidelity = measured）**：FLAC 13 条全部 `PASS`（与 ffmpeg、
+     libsndfile 双参照**逐位相同**）；**MP3 17 条全部 `within-noise`**，与主参照
+     （`fffloat`）的残差 **−121.3 ~ −123.3 dB**，lag 仍为 2257、长度差 1332~2833 帧
+     （在 `MP3_MAX_LEN_DIFF` 内）。该次修复内容见 `CHANGELOG.md` 的未发布段
+     （MP3 标度因子增益被重复施加）。
+   - **历史沿革（当时的口径，不得与现状并列引用）**：2026-11-04 首测 MP3 全部 `OUTLIER`
+     （−29 ~ −41 dB）；2026-11-24 复测仍全部 `OUTLIER`（−28.6 ~ −41.1 dB，最差频带
+     8–11k 为主、11–16k 次之，另有 3 条落在 2–4k）—— 当时修掉的 count1 掩码回绕 /
+     频带游标两处缺陷只解释了合成素材（`mono_64`）的谱线覆盖缺口。
    - **兼容（compatibility = partial）**：打开/流式全量成功、长度差全部在 9216 上限内、
      FLAC 元数据零误差；`AudioInfo` 字段比对未落地（notMeasured）。
    - **速度（speed = measured）**：`perf` 采集，本库口径含写 f32le 的 IO（`includesIoWrite`，
