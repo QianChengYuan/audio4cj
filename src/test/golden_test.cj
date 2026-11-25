@@ -31,9 +31,11 @@ import std.collection.ArrayList
  *      无损，解码结果必须**逐位相同**。这条完全不需要外部工具，因此在没有
  *      ffmpeg 的环境里仍然有效 —— 它拦住的是"两条解码路径不一致"这类问题。
  *   2. **ffmpeg 逐样本比对**：拦住缩放系数、字节序、声道交错等系统性错误。
- *   3. **MP3 只做松比对**：有损解码器在量化细节与编码器延迟补偿上合法地存在
- *      差异，逐样本等同做不到。强行断言相等会把正确行为判成缺陷，
- *      因此只比帧数与整体能量。
+ *   3. **MP3 走包络 + 对齐残差**：有损解码器在量化细节与编码器延迟补偿上合法地
+ *      存在差异，逐位相等不是标准；但只比长度与总能量又抓不住"某个频带被整体
+ *      衰减"这类缺陷（实测该类缺陷可让总能量差保持 0.0%）。因此在**对齐到最佳
+ *      位移之后**比较残差能量比（门槛 90 dB），既容得下合法的浮点末位差异，
+ *      又拦得住频带级错误。
  * ========================================================================== */
 
 /// 素材根目录。
@@ -72,6 +74,8 @@ private let GT_TOLERANCE: Float32 = 1.0e-6
 ///     的合理上限（见 GT_ENVELOPE_MAX_EXTRA_SAMPLES）；
 ///   · 能量：**总能量（平方和）**的相对差 <= 5%（不用平均功率 —— 理由见
 ///     gtTotalEnergy 的说明：样本数不同会把长度差异误算成能量差异）。
+/// 包络之外还有一条更强的判据：对齐后的残差能量比（见
+/// GT_ENVELOPE_MIN_SNR_RATIO）—— 包络对"某个频带被整体压低"不敏感，残差才是拦截者。
 /// 实测（2026-10-05，本机 ffmpeg 9.0.2，mp3_cbr_128k，正弦）：
 /// 长度 94464 vs 88200 交错样本（多出 6264 = 编码器延迟 + 末尾填充帧），
 /// **总能量相对差 0.0%** —— 能量这一项才是拦住"缩放系数错、声道错位、
@@ -86,6 +90,17 @@ private let GT_ENVELOPE_ENERGY_TOLERANCE: Float64 = 0.05
 /// 这里取 2 个 MPEG1 帧的 4 倍（2 × 1152 × 2ch × 2 = 9216）作为上限，
 /// 既容得下合法的延迟/填充，又拦得住"多解出一整段"这类真错误。
 private let GT_ENVELOPE_MAX_EXTRA_SAMPLES: Int64 = 9216
+
+/// 有损格式（MP3）对齐后残差的下限：**基准能量 / 对齐后差值能量**（线性比值）。
+///
+/// 1e9 等价于 90 dB。实测（2026-11-25，SDK 1.1.0，两条 golden 素材）：
+///   · `mp3_cbr_128k`（正弦，立体声）：125.8 dB，最大绝对差 2.6e-7；
+///   · `mp3_noise_64k_mono`（噪声 + 每 0.25 s 瞬变，单声道）：116.2 dB，最大绝对差 2.3e-6。
+/// 两者都是 float32 舍入量级，说明本库与 ffmpeg 在**同一位移**上已几乎逐位一致。
+/// 门槛取 90 dB 而不是按实测值定：留 26 dB 余量容纳不同 ffmpeg 版本与浮点实现的
+/// 末位差异，同时远高于真实缺陷（修复前的标度因子增益重复施加让真实素材只有
+/// −30 dB 量级）。这条判据与"总能量差 0.0%"的旧判据互补 —— 后者对频带级衰减不敏感。
+private let GT_ENVELOPE_MIN_SNR_RATIO: Float64 = 1.0e9
 
 /// 无损互证对：同一段 PCM 的两种无损封装。
 ///
@@ -195,6 +210,75 @@ private func gtRelativeDiff(x: Float64, y: Float64): Float64 {
         d = -d
     }
     d / base
+}
+
+/// `ours[lag .. lag+ref.size)` 与 ref 的平方差和（Float64 累加，避免 Float32 掉精度）。
+private func gtSquaredDiff(ours: Array<Float32>, ref: Array<Float32>, lag: Int64): Float64 {
+    var sum: Float64 = 0.0
+    var i: Int64 = 0
+    while (i < ref.size) {
+        let d = Float64(ours[lag + i]) - Float64(ref[i])
+        sum += d * d
+        i = i + 1
+    }
+    return sum
+}
+
+/// 在 ours 中搜索与 ref 最佳对齐的交错样本位移（粗搜缩小范围 + 逐样本细化）。
+///
+/// 【为什么必须对齐】本库输出含编码器延迟（ffmpeg 按 Xing/Info 的 gapless 信息裁掉），
+/// 不对齐时整段会被错位成"全频段噪声"，残差衡量的就成了长度差而不是解码正确性。
+/// 残差对位移极敏感（错 1 个样本即退化），所以最终落点必须逐样本比较，
+/// 粗搜只负责把范围从 9216 缩到 ±16。
+private func gtBestLag(ours: Array<Float32>, ref: Array<Float32>): Int64 {
+    // 最大交错样本位移：实测本库输出相对 ffmpeg 基准的位移是 2257 样本/声道
+    // （立体声即 4514 个交错样本），与 GT_ENVELOPE_MAX_EXTRA_SAMPLES 同量级 ——
+    // 两者都源自编码器延迟与末尾填充帧，取同一上限即可覆盖全部 golden 素材。
+    let maxLag: Int64 = 9216
+    // 粗搜步长：残差对位移极敏感（错 1 个样本就退化成全频段噪声），粗搜只负责把
+    // 范围从 maxLag 收窄到 ±step，最终落点必须逐样本细化。取 16 是因为实测残差
+    // 曲线在该尺度上只有一个明显低谷，16 不会跨过低谷。
+    let step: Int64 = 16
+
+    let last = min(maxLag, ours.size - ref.size)
+    if (last < 0) {
+        return 0
+    }
+
+    // 平方差和恒 >= 0，故用 -1 作"尚未采样"的哨兵，省掉一个额外标志位。
+    var bestLag: Int64 = 0
+    var bestCost: Float64 = -1.0
+    var lag: Int64 = 0
+    while (lag <= last) {
+        let cost = gtSquaredDiff(ours, ref, lag)
+        if (bestCost < 0.0 || bestCost > cost) {
+            bestCost = cost
+            bestLag = lag
+        }
+        lag = lag + step
+    }
+
+    let lo = max(0, bestLag - step)
+    let hi = min(last, bestLag + step)
+    lag = lo
+    while (lag <= hi) {
+        let cost = gtSquaredDiff(ours, ref, lag)
+        if (bestCost > cost) {
+            bestCost = cost
+            bestLag = lag
+        }
+        lag = lag + 1
+    }
+    return bestLag
+}
+
+/// 残差能量比 = 基准能量 / 对齐后差值能量（1 → 0 dB，1e9 → 90 dB）。
+private func gtResidualRatio(ours: Array<Float32>, ref: Array<Float32>, lag: Int64): Float64 {
+    let diff = gtSquaredDiff(ours, ref, lag)
+    if (diff <= 0.0) {
+        return 1.0e300
+    }
+    return gtTotalEnergy(ref) / diff
 }
 
 /// 读取 GOLDEN.tsv，返回 (素材相对路径, 基准文件名, 比对模式)。
@@ -330,9 +414,11 @@ class GoldenTest {
         }
     }
 
-    /// 有损格式（MP3）的包络比对：长度 + 整体能量，**不做**逐样本比对
+    /// 有损格式（MP3）的比对：长度 + 整体能量 + **对齐后残差**，不要求逐位相等
     ///
     /// 沿用映射表里 `envelope` 模式的行。判据与容差见 GT_ENVELOPE_* 常量的说明。
+    /// 残差一项是"频带级衰减"的唯一拦截者：总能量差可以保持 0.0% 而频谱已经偏掉
+    /// （2026-11-25 修复的标度因子增益重复施加即属此类）。
     @TestCase
     func mp3MatchesInEnvelopeNotSampleBySample() {
         if (gsSkipIfNoFixtures("mp3MatchesInEnvelopeNotSampleBySample")) {
@@ -368,6 +454,20 @@ class GoldenTest {
             }
             if (energyRelDiff > GT_ENVELOPE_ENERGY_TOLERANCE) {
                 bad.add("${fixture} 总能量相对差 ${energyRelDiff} 超过容差 ${GT_ENVELOPE_ENERGY_TOLERANCE}")
+            }
+            // 对齐后残差：只有"输出不少于基准"时才可比（extra < 0 已在上面记错，
+            // 此处再强行对齐会读越界；空基准也无从比较）。
+            if (extra >= 0 && expected.size > 0) {
+                let lag = gtBestLag(actual, expected)
+                let residualRatio = gtResidualRatio(actual, expected, lag)
+                println(
+                    "    对齐位移 ${lag} 样本，残差能量比 ${residualRatio} " +
+                        "（门槛 ${GT_ENVELOPE_MIN_SNR_RATIO}，约 90 dB）")
+                if (residualRatio < GT_ENVELOPE_MIN_SNR_RATIO) {
+                    bad.add(
+                        "${fixture} 对齐后残差能量比 ${residualRatio} 低于门槛 " +
+                            "${GT_ENVELOPE_MIN_SNR_RATIO}（约 90 dB）")
+                }
             }
             checked += 1
         }
