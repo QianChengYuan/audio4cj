@@ -58,6 +58,10 @@ private func dctII(grbuf: Array<Float64>, n: Int64): Unit {
     ]
 
     var t = Array<Float64>(32, repeat: 0.0)
+    if (MP3_PHASE.enabled) {
+        // gSec(24) + t(32)
+        MP3_PHASE.allocDct += 2
+    }
 
     var k: Int64 = 0
     while (k < n) {
@@ -617,6 +621,9 @@ protected func synthGranule(qmfState: Array<Float64>, grbuf: Array<Float64>, nba
     let pcmBuffer = if (direct) {
         pcm
     } else {
+        if (MP3_PHASE.enabled) {
+            MP3_PHASE.allocPcm += 1
+        }
         Array<Float32>(pcmSize, repeat: 0.0)
     }
     mp3PhaseAddFix(mp3PhaseNow() - tFix0)

@@ -321,6 +321,9 @@ protected func l3DecodeScalefactors(hdr: Array<UInt8>, istPos: Array<UInt8>, bs:
         idxVal = idxVal + 1
     }
     var iscf = Array<Int64>(40, repeat: 0) // 整数标度因子（尚未乘进 2 的幂）
+    if (MP3_PHASE.enabled) {
+        MP3_PHASE.allocIscf += 1
+    }
 
     let scfShift = gr.scalefacScale + 1
     let (scfSize, scfPartition, scfsi) = l3ScfLayout(hdr, gr, ch, idxVal)

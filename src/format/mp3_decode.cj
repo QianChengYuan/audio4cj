@@ -149,6 +149,27 @@ protected class Mp3PhaseStats {
     var cnt1Ns: Int64 = 0
     /// 频谱链内除哈夫曼/变换之外的环节（原本是 20.6% 的"未细分黑洞"）：
     /// 标度因子解码、立体声处理（MS/强度）、短块重排。剩余差额即 slice 分配与循环开销。
+    /// 分配归因（P2 前置，2026-11-25）：只数**次数**，不改热路径。
+    /// 数组：IMDCT 每子带/每 granule 的临时数组、dctII 的 t 与 gSec、pcmBuffer、标度因子 iscf；
+    /// 视图：短块路径的 `slice` 对象（每子带 12 个，见 `l3ImdctShort`）。
+    /// 目的：判断"把这些数组/视图换成跨 granule 复用"的值不值得做 —— 先有次数，
+    /// 再乘单次分配成本（同机微基准），才能和整帧时间比。
+    var allocImdct36: Int64 = 0
+    var allocImdct12: Int64 = 0
+    var allocImdctTmp: Int64 = 0
+    var allocDct: Int64 = 0
+    var allocPcm: Int64 = 0
+    var allocIscf: Int64 = 0
+    var viewShort: Int64 = 0
+    var viewImdctGr: Int64 = 0
+    var lastAllocImdct36: Int64 = 0
+    var lastAllocImdct12: Int64 = 0
+    var lastAllocImdctTmp: Int64 = 0
+    var lastAllocDct: Int64 = 0
+    var lastAllocPcm: Int64 = 0
+    var lastAllocIscf: Int64 = 0
+    var lastViewShort: Int64 = 0
+    var lastViewImdctGr: Int64 = 0
     var scfNs: Int64 = 0
     var stereoNs: Int64 = 0
     var reorderNs: Int64 = 0
@@ -173,6 +194,9 @@ protected class Mp3PhaseStats {
 
 protected let MP3_PHASE = Mp3PhaseStats()
 
+/// 打印间隔（帧）。打印行与"分配/帧"的分母共用这一个常量，避免两处各写一个 10000。
+private let MP3_PHASE_INTERVAL: Int64 = 10000
+
 /// 每帧调用一次：首次调用时探测 sentinel，之后只做一次布尔判断。
 protected func mp3PhaseTick(): Unit {
     if (!MP3_PHASE.checked) {
@@ -194,7 +218,7 @@ protected func mp3PhaseFrameDone(): Unit {
     //   （实测同一构建的前几个区间能比稳态高 30%+），据此算占比会偏。10000 帧
     //   （约 4.3 分钟音频）才够一次纯稳态采样；代价是 20 秒的合成素材不再打印，
     //   要看得用真实歌曲跑（约 11700 个 MPEG 帧/首，即一首一次）。
-    if (MP3_PHASE.frames % 10000 != 0) {
+    if (MP3_PHASE.frames % MP3_PHASE_INTERVAL != 0) {
         return
     }
     let dDec = MP3_PHASE.decodeNs - MP3_PHASE.lastDecodeNs
@@ -242,6 +266,23 @@ protected func mp3PhaseFrameDone(): Unit {
     // 频谱链剩余项 = 频谱链 − 哈夫曼 − 变换 − 标度因子 − 立体声 − 重排：
     // 主要是 grbuf 的 slice 分配拷贝与循环/分支开销（原先那 20.6% 的黑洞）。
     let dOther = dDec - dHuff - dTrans - dScf - dStereo - dReorder
+    // 分配归因：区间内次数减去上一区间，再除以帧数得到"每帧次数"。
+    let aImdct36 = MP3_PHASE.allocImdct36 - MP3_PHASE.lastAllocImdct36
+    let aImdct12 = MP3_PHASE.allocImdct12 - MP3_PHASE.lastAllocImdct12
+    let aImdctTmp = MP3_PHASE.allocImdctTmp - MP3_PHASE.lastAllocImdctTmp
+    let aDct = MP3_PHASE.allocDct - MP3_PHASE.lastAllocDct
+    let aPcm = MP3_PHASE.allocPcm - MP3_PHASE.lastAllocPcm
+    let aIscf = MP3_PHASE.allocIscf - MP3_PHASE.lastAllocIscf
+    let vShort = MP3_PHASE.viewShort - MP3_PHASE.lastViewShort
+    let vGr = MP3_PHASE.viewImdctGr - MP3_PHASE.lastViewImdctGr
+    MP3_PHASE.lastAllocImdct36 = MP3_PHASE.allocImdct36
+    MP3_PHASE.lastAllocImdct12 = MP3_PHASE.allocImdct12
+    MP3_PHASE.lastAllocImdctTmp = MP3_PHASE.allocImdctTmp
+    MP3_PHASE.lastAllocDct = MP3_PHASE.allocDct
+    MP3_PHASE.lastAllocPcm = MP3_PHASE.allocPcm
+    MP3_PHASE.lastAllocIscf = MP3_PHASE.allocIscf
+    MP3_PHASE.lastViewShort = MP3_PHASE.viewShort
+    MP3_PHASE.lastViewImdctGr = MP3_PHASE.viewImdctGr
     println(
         "PHASE ${MP3_PHASE.frames} 帧：频谱链 ${dDec / 1000} us（其中哈夫曼+反量化 ${dHuff / 1000} us" +
             "（bigValues ${dBig / 1000} us、count1 ${dCnt1 / 1000} us）、" +
@@ -251,6 +292,15 @@ protected func mp3PhaseFrameDone(): Unit {
             "主循环 ${dLoop / 1000} us、固定开销 ${dFix / 1000} us）、旁信息+位池 ${dSide / 1000} us" +
             "（其中旁信息 ${dSideInfo / 1000} us、位池拼装 ${dRestore / 1000} us、位池保存 ${dSave / 1000} us）、" +
             "三段合计 ${total / 1000} us、**整帧调用 ${dFrame / 1000} us**" + "（频谱链占 ${pct}%）")
+    // 分配归因（每帧次数）：分母用本区间的帧数（固定 10000，见上面的间隔说明）。
+    let perF = Float64(MP3_PHASE_INTERVAL)
+    let sumAlloc = aImdct36 + aImdct12 + aImdctTmp + aDct + aPcm + aIscf + vShort + vGr
+    println(
+        "PHASE 分配/帧：IMDCT36 数组 ${Float64(aImdct36) / perF}、IMDCT12 数组 ${Float64(aImdct12) / perF}、" +
+            "short tmp ${Float64(aImdctTmp) / perF}、dctII(t+gSec) ${Float64(aDct) / perF}、" +
+            "pcmBuffer ${Float64(aPcm) / perF}、标度因子 iscf ${Float64(aIscf) / perF}｜" +
+            "视图：短块 ${Float64(vShort) / perF}、l3ImdctGr ${Float64(vGr) / perF}｜" +
+            "合计 ${Float64(sumAlloc) / perF} 个/帧")
 }
 
 /// 子段计时的取时/累加 helper（放这里是因为本文件已 `import std.time.*`；

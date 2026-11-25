@@ -194,6 +194,9 @@ private func l3Imdct36(grbuf: Array<Float64>, overlap: Array<Float64>, window: A
     // 分别由下面几行写满），故复用不改变结果，只省掉每子带两次分配。
     var co = Array<Float64>(9, repeat: 0.0)
     var si = Array<Float64>(9, repeat: 0.0)
+    if (MP3_PHASE.enabled) {
+        MP3_PHASE.allocImdct36 += 2
+    }
     while (j < nbands) {
         co[0] = -grbuf[grOff + 0]
         si[0] = grbuf[grOff + 17]
@@ -258,6 +261,9 @@ private func l3Imdct12(x: Array<Float64>, dst: Array<Float64>, overlap: Array<Fl
     let gTwid3 = L3_TWID3
     var co = Array<Float64>(3, repeat: 0.0)
     var si = Array<Float64>(3, repeat: 0.0)
+    if (MP3_PHASE.enabled) {
+        MP3_PHASE.allocImdct12 += 2
+    }
     l3Idct3(-x[0], x[6] + x[3], x[12] + x[9], co)
     l3Idct3(x[15], x[12] - x[9], x[6] - x[3], si)
     si[1] = -si[1]
@@ -281,7 +287,16 @@ private func l3ImdctShort(grbuf: Array<Float64>, overlap: Array<Float64>, nbands
     var n = nbands
     // tmp 提到子带循环外复用：每轮都由 `grbuf.slice(offG, 18).copyTo(tmp)` 全量覆盖。
     var tmp = Array<Float64>(18, repeat: 0.0)
+    if (MP3_PHASE.enabled) {
+        MP3_PHASE.allocImdctTmp += 1
+    }
     while (n > 0) {
+        // 本子带最多新建 11 个视图：`grbuf.slice(18)` 1 个、`overlap.slice`→`grbuf.slice`
+        // 2 个、三次 `l3Imdct12` 各 3 个（第 1 次 2 个、第 2/3 次各带一个 `tmp.slice`）
+        // = 3 + 2 + 3 + 3。守卫条件不成立时会更少，故这是**上限**。
+        if (MP3_PHASE.enabled) {
+            MP3_PHASE.viewShort += 11
+        }
         grbuf.slice(offG, 18).copyTo(tmp)
 
         overlap.slice(offO, 6).copyTo(grbuf.slice(offG, 6))
@@ -350,6 +365,9 @@ private func l3ImdctGr(grbuf: Array<Float64>, overlap: Array<Float64>, blockType
     if (rem > 0) {
         let grbufRest = grbuf.slice(18 * nLongBands, grbuf.size - 18 * nLongBands)
         let overlapRest = overlap.slice(9 * nLongBands, overlap.size - 9 * nLongBands)
+        if (MP3_PHASE.enabled) {
+            MP3_PHASE.viewImdctGr += 2
+        }
         if (blockType == SHORT_BLOCK_TYPE) {
             l3ImdctShort(grbufRest, overlapRest, rem)
         } else {
