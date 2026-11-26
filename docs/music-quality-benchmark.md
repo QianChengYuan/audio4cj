@@ -86,8 +86,9 @@
 |---|---|
 | 本库红线 | 沿用既有口径：**绑最低声明 SDK**（`cjpm.toml` 的 `cjc-version`），best-of-N **取最小**，素材用 `src/test/mp3_throughput_test.cj` 的门槛常量（`MP_RED_LINE` / `MP_TARGET`）。本基准**不新增红线**，musics 全曲倍速是**报告项**（目标值只报告不判定，达到后再提升为红线 —— 项目性能规范既定原则） |
 | 参照对照 | ffmpeg 报自报 `utime` 与扣掉启动基线的墙钟两口径；libsndfile 进程内墙钟。工具复用 `scripts/diag/bench_decode.py` 的方法，不重复实现 |
+| 启动基线 | ffmpeg 启动成本取 **3 次最小值**（耗时噪声单边，只取一次会被冷启动拖大）；扣完不为正时记 `startupDominated: true` 且 `realtimeX = null`，**不写负倍速**。ffmpeg 自报的 `rtime`（其内部口径、已排除自身启动）一并落盘作旁证。2026-11-26 实测：单次采样曾给出 `ffmpeg -491.4×` 这种荒谬值 |
 | 公平性约束 | 同机、同一构建档位（`cjpm.toml` 的 `-O2`）、剔除进程启动与首次预热；短素材与含启动的对比不得作为结论（性能规范既定） |
-| 本库全曲倍速 | `music_eval.py perf` 自动采集：单条清单 `cjpm test` 墙钟 − 空清单基线（cjpm 启动+框架开销），结果注明 `includesIoWrite: true` —— 写 f32le 的 IO 计入本库耗时（**对本库不利**的口径）；有利的官方门槛口径仍是 `cjpm bench`（唯一可信），本命令只做横向对照 |
+| 本库全曲倍速 | `music_eval.py perf` 自动采集：单条清单 `cjpm test` 墙钟 − 空清单基线（cjpm 启动+框架开销），结果注明 `includesIoWrite: true` —— 写 f32le 的 IO 计入本库耗时（**对本库不利**的口径）；有利的官方门槛口径仍是 `cjpm bench`（唯一可信），本命令只做横向对照。**同进程重复解码**：清单里把同一素材重复 `--repeats` 行，一次 `cjpm test` 内连解 N 次后按份折算（`inProcessRepeats`）—— 净耗时只占墙钟几个百分点，重复可把信号放大 N 倍而墙钟噪声不放大（IO 同样放大 N 倍，按份折算等价）。**数字必须连同 `baselineShare` / `confidence` 一起引用**：基线占墙钟 >50% 记 `low`，净耗时不足 0.05 s/次记 `invalid`（此时 `realtimeX` 为 `null`，不报倍速） |
 
 ### D5 鲁棒性（真实素材的极端变体）
 
@@ -116,8 +117,12 @@
 - `music_eval.json` —— 机器可读全量结果。顶层含：
   - `meta`：日期、SDK、构建档位、ffmpeg/sndfile/numpy/platform 版本、PCM 口径
     （`f32le-interleaved`）、**生效常量快照**（`constants`，可复现性）、
-    **维度覆盖占位**（`coverage`：speed/resource 标 `notMeasured`、robustness 标
-    `notImplemented` —— summary 全 PASS **不代表**六维度全绿）；
+    **维度覆盖**（`coverage`，按**实际采集状态**生成，不是写死的占位：
+    `speed` 要求"覆盖全量 **且** 每条都没有 `confidence` 标记"才算 `measured`，
+    只跑 `--only` 子集、或有任一低置信/无效条目都记 `partial`；
+    `resource` 看独立设施产物，有产物即 `partial` 并把出处写进 `meta.resourceProbe`
+    （数字不复制）；`robustness` 仍是 `notImplemented`；
+    summary 全 PASS **不代表**六维度全绿）；
   - `summary`：`byVerdict`（verdict 计数）+ `byFormat`（按格式细分）；
   - `tracks[]`：每曲目的元数据交叉、各参照残差（`None` + `bitExact: true` 表示逐位
     相同，哨兵值**不参与**算术比较）、噪声底（含互比对数与样本量标注）、频带表、
@@ -170,18 +175,40 @@ python scripts/diag/music_eval.py all    [--only 关键字]          # scan→re
      频带游标两处缺陷只解释了合成素材（`mono_64`）的谱线覆盖缺口。
    - **兼容（compatibility = partial）**：打开/流式全量成功、长度差全部在 9216 上限内、
      FLAC 元数据零误差；`AudioInfo` 字段比对未落地（notMeasured）。
-   - **速度（speed = measured）**：`perf` 采集，本库口径含写 f32le 的 IO（`includesIoWrite`，
-     对本库不利）；且本机 cjpm 空清单基线约 30 s，占单条墙钟 90%+，逐条结果标
-     `confidence: low`，**倍速数字只作量级参考**，不可引用为结论 —— 可信门槛口径
-     仍是 `cjpm bench`。FLAC 全曲约 30–560× 实时（含大文件写盘）、MP3 数字噪声大。
-   - **鲁棒（robustness = notImplemented）**：未实现。
-  - **资源（resource）**：已补独立采集设施 `scripts/diag/resource_probe.py`（负载由
-    `src/test/diag_resource_probe_test.cj` 提供），**不并入本报告的 `coverage`** ——
-    它每次都现场采样（CPU 占用、峰值内存），数字随机器与素材变化，落
-    `eval_work/reports/resource_probe.{json,md}`，不在文档里固化。
+   - **速度（speed：覆盖全量**且**无低置信条目才算 `measured`，否则 `partial`）**：
+     `perf` 采集，本库口径含写 f32le 的 IO（`includesIoWrite: true`，对本库不利）；且本机
+     cjpm 空清单基线约 30 s，占单条墙钟 90%+。为此加了**同进程重复解码**
+     （`inProcessRepeats`，清单重复 N 行 → 一次运行连解 N 次后按份折算），把净耗时信号
+     放大 N 倍；即便这样，逐条结果仍带 `baselineShare` 与 `confidence`（`low` / `invalid`），
+     **倍速只作量级参考，不可引用为结论** —— 可信门槛口径仍是 `cjpm bench`。
+     逐条数字见报告 JSON 的 `tracks[].perf`，本文不复述。
+     **2026-11-26 全量实测（30 条）**：本库条目**无一例外**都是 `low`（基线占墙钟 70–95%），
+     同批内净耗时摆动约 7×，故 `coverage.speed` 只能记 `partial`；参照侧（ffmpeg）
+     数字稳定、可作量级对照。
+   - **鲁棒（robustness = notImplemented）**：D5 的真实素材变体（截断/位翻转/头损坏/
+     垃圾尾）未实现；仓库侧现有的随机输入与畸形输入用例（`fuzz_test.cj`、
+     `malformed_input_test.cj`）覆盖的是**构造字节流**，不能替代 D5 的结论。
+   - **资源（resource = partial）**：独立采集设施 `scripts/diag/resource_probe.py`（负载由
+     `src/test/diag_resource_probe_test.cj` 提供）现场采样 CPU 占用与峰值内存，数字落
+     `eval_work/reports/resource_probe.{json,md}`；本报告只反映"**量过没有**"——
+     `coverage.resource` 由该产物是否存在决定，出处（日期/模式/是否低分辨率）写进
+     `meta.resourceProbe`，**不复制数字**（唯一真相来源仍在那边）。
+     现状标 `partial`：现有采样素材偏短（Windows 进程 CPU 时间粒度约 15.6 ms，短素材
+     一律被标 `lowResolution`），要拿可比的播放占用率需 ≥60 秒素材重跑。
    - **踩坑记录（对齐）**：MP3 两路帧数不同，对齐窗口必须**同起点**截取；各自以中点
      取窗会把长度差的一半混进 lag，残差假高到 +3 dB（看似"解码全错"，实为对齐 bug）。
      详见 `music_eval.py` 的 `_mid_window_pair` 注释。
+   - **踩坑记录（性能口径，2026-11-26）**：
+     ① ffmpeg 启动基线只采一次时，冷启动实测可达 85 ms（稳态 29 ms），对 300 秒素材的
+     解码墙钟（约 0.44 s）扣完会变负 —— 曾输出 `ffmpeg -491.4× 实时`。现改为 **3 次取 min**，
+     且扣完不为正时记 `startupDominated: true` 并让 `realtimeX = null`（不写负倍速）。
+     ② 本库净耗时旧写法 `max(wall − baseline, 1e-6)` 在基线抖动大于信号时会把负差值变成
+     1 µs，从而算出天文倍速；现改为"**总差值 ≤ 0 或折算后 ≤ 0.05 s/次即不报倍速**"，
+     并记 `confidence`。
+     ③ **结论性判断**：这套"墙钟 − 基线"口径**结构上不可信**（基线占墙钟 70–95%）。
+     要把 D4 做成可引用结论，方向不是继续调差值，而是改成**进程内计时**——
+     复用 `src/test/diag_resource_probe_test.cj` 已有的 `decodeWallUs`（解码循环前后取时，
+     不含框架与启动）逐文件采集。是否切换口径需先定：现有 `perf` 保留为"参照对照"即可。
 2. **推测与已证实的分界**：`OUTLIER` 判定阈值（噪声底 + 6 dB）是**工程约定**（推测），
    不是听感结论；第一次 musics 实测后应复核该余量。
 3. **易腐数字**：素材数、时长、倍速一律引用 manifest / 报告 JSON，不在本文复述；

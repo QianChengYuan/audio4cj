@@ -72,6 +72,9 @@ REFS_MUSIC = WORK_MUSIC / "refs"
 REPORTS_MUSIC = WORK_MUSIC / "reports"
 MANIFEST = WORK_MUSIC / "manifest.json"
 DUMP_LIST = REPO / "testdata" / "diag" / "dump.list"
+#: D6（资源占用）的独立设施产物：`scripts/diag/resource_probe.py` 写的报告。
+#: 本报告**不复制**其数字（唯一真相来源在那边），只标注覆盖度与时间戳。
+RESOURCE_PROBE_JSON = REPO / "eval_work" / "reports" / "resource_probe.json"
 
 #: 无损残差容差 —— 与 src/test/golden_test.cj 的 GT_TOLERANCE 同口径（吸收 1 ULP）。
 GT_TOLERANCE = 1e-6
@@ -420,6 +423,7 @@ def _bench_ffmpeg(path: Path, decoder: str | None, startup: float,
     cmd += ["-i", str(path), "-f", "null", "-"]
     utimes: list[float] = []
     walls: list[float] = []
+    rtimes: list[float] = []
     for i in range(repeats + 1):                       # 第 1 次预热
         t0 = time.perf_counter()
         p = _run_capture(cmd)
@@ -429,10 +433,17 @@ def _bench_ffmpeg(path: Path, decoder: str | None, startup: float,
         m = re.search(r"utime=([0-9.]+)", p.stderr or "")
         if m:
             utimes.append(float(m.group(1)))
+        m = re.search(r"rtime=([0-9.]+)", p.stderr or "")
+        if m:
+            rtimes.append(float(m.group(1)))
         walls.append(dt)
     return {
         "cpuSeconds": round(statistics.median(utimes), 4) if utimes else None,
         "wallMinusStartupS": round(statistics.median(walls) - startup, 4) if walls else None,
+        # ffmpeg 自报 rtime（其内部口径，**已排除自身启动**）：与"墙钟 − 启动基线"
+        # 互为校验。2026-11-26 实测：启动基线采样不当会让后者变成负数，
+        # 而 rtime 始终为正，是最稳的旁证。
+        "rtimeS": round(statistics.median(rtimes), 4) if rtimes else None,
         "repeats": repeats,
     }
 
@@ -476,12 +487,21 @@ def cmd_perf(only: str | None, repeats: int, use_sndfile: bool) -> None:
     baseline = statistics.median(base_walls)
     print(f"  空清单基线：{baseline:.2f} s（3 次：{', '.join(f'{w:.2f}' for w in base_walls)}）")
 
-    # 3) 参照侧的 ffmpeg 启动基线（bench_decode.py 同方法）
+    # 3) 参照侧的 ffmpeg 启动基线（bench_decode.py 同方法，但这里取 3 次**最小值**）
+    #    【为什么必须取 min】耗时噪声是单边的（只会被拖慢）。只采一次时，冷启动实测可达
+    #    0.9 s，比 300 秒素材的解码墙钟（~0.44 s）还大，扣完变负数 —— 2026-11-26 实际
+    #    跑出过 `ffmpeg -491.4×` 这种荒谬倍速。min 是对启动成本最稳的估计（同吞吐门槛
+    #    best-of-N 的既定口径）。
     ff_startup = 0.0
     try:
-        t0 = time.perf_counter()
-        _run_capture(["ffmpeg", "-hide_banner", "-version"])
-        ff_startup = time.perf_counter() - t0
+        starts: list[float] = []
+        for _ in range(3):
+            t0 = time.perf_counter()
+            _run_capture(["ffmpeg", "-hide_banner", "-version"])
+            starts.append(time.perf_counter() - t0)
+        ff_startup = min(starts)
+        print(f"  ffmpeg 启动基线：{ff_startup * 1000:.1f} ms（3 次取 min："
+              + ", ".join(f"{s * 1000:.0f}" for s in starts) + "）")
     except Exception:                                      # noqa: BLE001
         pass
 
@@ -496,20 +516,47 @@ def cmd_perf(only: str | None, repeats: int, use_sndfile: bool) -> None:
                       "realtimeBasis": "解码净耗时 = 墙钟 − 基线；×实时 = 素材时长 ÷ 净耗时"}
 
         print(f"  计时（本库）{tr['name']} ...")
-        wall, frames = _cjpm_export_once(["# perf", _line(tr)])
-        net = max(wall - baseline, 1e-6)
-        perf["ours"] = {"wallS": round(wall, 3), "baselineS": round(baseline, 3),
-                        "netS": round(net, 3), "frames": frames,
-                        "realtimeX": round(dur / net, 1), "includesIoWrite": True,
-                        "baselineShare": round(baseline / wall, 2)}
-        if baseline / wall > 0.5:
-            perf["ours"]["confidence"] = ("low：基线占墙钟 "
-                                          f"{baseline / wall:.0%}，净耗时误差被基线抖动主导")
+        # 【同一进程内重复解码】清单里重复 N 行 ⇒ 一次 `cjpm test` 里连续解 N 次。
+        # 目的：净耗时（墙钟 − 30 s 基线）本来就只占墙钟几个百分点，单次噪声足以吞掉它；
+        # 重复 N 次把信号放大 N 倍，而墙钟噪声不随之放大。代价是写 f32le 的 IO 也放大 N 倍
+        # （该 IO 本身就在"对本库不利"的口径里，故按每份折算即可）。
+        lines = ["# perf"]
+        for _ in range(max(repeats, 1)):
+            lines.append(_line(tr))
+        wall, frames = _cjpm_export_once(lines)
+        reps = max(repeats, 1)
+        net_ours = (wall - baseline) / reps
+        ours: dict = {"wallS": round(wall, 3), "baselineS": round(baseline, 3),
+                      "frames": frames, "includesIoWrite": True,
+                      "inProcessRepeats": reps,
+                      "baselineShare": round(baseline / wall, 2)}
+        # 净耗时守卫：空清单基线（~30 s）与单条墙钟同量级，抖动足以把差值吞掉甚至变负。
+        # 旧写法 `max(wall - baseline, 1e-6)` 会把负差值变成 1 µs，算出天文倍速。
+        # 判据：总差值 ≤ 0，或折算到每次的净耗时 ≤ 0.05 s ⇒ **不报倍速**，只标 confidence。
+        net_total = wall - baseline
+        if net_total <= 0 or net_ours <= 0.05:
+            ours["netS"] = None
+            ours["realtimeX"] = None
+            ours["confidence"] = ("invalid：净耗时 ≤ 0.05 s 或 ≤ 墙钟 2%，"
+                                  "基线抖动已吞掉信号，本口径给不出倍速")
+        else:
+            ours["netS"] = round(net_ours, 3)
+            ours["realtimeX"] = round(dur / net_ours, 1)
+            if baseline / wall > 0.5:
+                ours["confidence"] = ("low：基线占墙钟 "
+                                      f"{baseline / wall:.0%}，净耗时误差被基线抖动主导")
+        perf["ours"] = ours
 
         for tag, dec in FF_DECODERS.get(tr["ext"], []):
             st = _bench_ffmpeg(src, dec, ff_startup, repeats)
-            st["realtimeX"] = (round(dur / st["wallMinusStartupS"], 1)
-                               if st["wallMinusStartupS"] else None)
+            ff_net = st.get("wallMinusStartupS")
+            # 扣启动后不为正 ⇒ 口径失效（素材太短或启动基线偏大）：**不写负倍速**，
+            # 改报 null 并打标记，让报告里出现的是"未测得"而不是一个荒谬数字。
+            if ff_net is not None and ff_net > 0:
+                st["realtimeX"] = round(dur / ff_net, 1)
+            else:
+                st["realtimeX"] = None
+                st["startupDominated"] = True
             perf[tag] = st
         if use_sndfile:
             st = _bench_sndfile(src, repeats)
@@ -517,17 +564,18 @@ def cmd_perf(only: str | None, repeats: int, use_sndfile: bool) -> None:
                 st["realtimeX"] = round(dur / st["wallS"], 1)
             perf["sndfile"] = st
 
-        # 横向比值：参照净耗时 ÷ 本库净耗时（>1 = 本库慢于参照）
-        ff_net = next((perf[t]["wallMinusStartupS"]
-                       for t in ("fffloat", "ff") if t in perf
-                       and perf[t].get("wallMinusStartupS")), None)
-        if ff_net:
-            perf["oursVsFF"] = round(ff_net / net, 2)      # >1 = 本库慢
+        # 横向比值：参照净耗时 ÷ 本库净耗时（>1 = 本库慢于参照）。本库净耗时不可用时不写。
+        ff_net_best = next((perf[t]["wallMinusStartupS"]
+                            for t in ("fffloat", "ff") if t in perf
+                            and perf[t].get("wallMinusStartupS")), None)
+        if ff_net_best is not None and ff_net_best > 0 and ours.get("netS"):
+            perf["oursVsFF"] = round(ff_net_best / ours["netS"], 2)   # >1 = 本库慢
         tr["perf"] = perf
         _save_manifest(data)
-        print(f"    → 本库 {perf['ours']['realtimeX']}× 实时"
-              + (f"，ffmpeg {next((perf[t]['realtimeX'] for t in ('fffloat', 'ff') if t in perf), '?')}×"
-                 if ff_net else ""))
+        ours_x = ours.get("realtimeX")
+        ff_x = next((perf[t]["realtimeX"] for t in ("fffloat", "ff") if t in perf), None)
+        print(f"    → 本库 {ours_x if ours_x is not None else '未测得'}× 实时"
+              f"，ffmpeg {ff_x if ff_x is not None else '未测得'}×")
 
     # 5) 恢复全量导出清单
     _write_dump_list(data["tracks"], only=None)
@@ -810,6 +858,35 @@ def _verdict(tr: dict, res: dict, lossless: bool, m: dict) -> tuple[str, str]:
                        + (f"，最差频带 {res['worstBand']}" if res.get("worstBand") else ""))
 
 
+def _resource_probe_meta() -> tuple[str, dict]:
+    """D6（资源占用）的覆盖度：由独立设施 `resource_probe.py` 的产物决定。
+
+    **不复制数字**（唯一真相来源在 `eval_work/reports/`），只标注"有没有量过"与出处：
+    - 无产物 → `notMeasured`；
+    - 有产物 → `partial`：数字落在独立报告里，且现有采样素材偏短（Windows 进程 CPU 时间粒度
+      约 15.6 ms，短素材已被标 `lowResolution`），因此不并入本报告，也不写成 `measured`。
+    """
+    rel = RESOURCE_PROBE_JSON.relative_to(REPO).as_posix()
+    if not RESOURCE_PROBE_JSON.exists():
+        return "notMeasured", {"report": rel, "present": False}
+    try:
+        data = json.loads(RESOURCE_PROBE_JSON.read_text(encoding="utf-8"))
+    except Exception as e:                                     # noqa: BLE001
+        return "notMeasured", {"report": rel, "error": f"{type(e).__name__}: {e}"}
+    rows = data.get("results") or []
+    meta = data.get("meta") or {}
+    info = {
+        "report": rel,
+        "present": bool(rows),
+        "date": meta.get("date"),
+        "modes": meta.get("modes"),
+        "files": len(meta.get("files") or []),
+        "rows": len(rows),
+        "lowResolution": any(bool(r.get("lowResolution")) for r in rows),
+    }
+    return ("partial" if rows else "notMeasured"), info
+
+
 def cmd_analyze(only: str | None) -> None:
     data = _load_manifest()
     sdk, profile = _sdk_and_profile()
@@ -836,6 +913,21 @@ def cmd_analyze(only: str | None) -> None:
         by_format[ext][r["verdict"]] = by_format[ext].get(r["verdict"], 0) + 1
 
     partial = bool(only) and len(results) < len(all_tracks)
+    res_cov, res_info = _resource_probe_meta()
+    # speed 的覆盖度必须看**实际有多少条带可用 perf 结果**：
+    #   ① 只跑过 `perf --only` 时 `meta.speedMeasured` 也会被写上 —— 直接当 measured
+    #      会把子集说成全量；
+    #   ② 即使跑满全量，只要有一条是 `confidence`（低置信/无效），这个维度也只能算
+    #      partial —— 口径本身给不出可引用数字时，标 measured 是在骗读者。
+    perf_ours = [t["perf"]["ours"] for t in all_tracks if (t.get("perf") or {}).get("ours")]
+    usable = [e for e in perf_ours if e.get("realtimeX") is not None]
+    if not perf_ours:
+        speed_cov = "notMeasured"
+    elif len(perf_ours) < len(all_tracks) or not usable \
+            or any(e.get("confidence") for e in usable):
+        speed_cov = "partial"
+    else:
+        speed_cov = "measured"
     report = {
         "meta": {
             "generatedAt": datetime.datetime.now().isoformat(timespec="seconds"),
@@ -858,16 +950,19 @@ def cmd_analyze(only: str | None) -> None:
                 "LOSSLESS_BAND_LIMIT_DB": LOSSLESS_BAND_LIMIT_DB,
             },
             "spec": "docs/music-quality-benchmark.md",
-            # 覆盖度占位（审查项 B5/B6）：summary 全 PASS 不代表六维度全绿
+            # 覆盖度（审查项 B5/B6）：summary 全 PASS 不代表六维度全绿。
+            # speed 由 `music_eval.py perf` 是否跑过决定；resource 由独立设施产物决定；
+            # robustness 需要 D5 的真实素材变体，尚未实现。
             "coverage": {
                 "accuracy": "measured",
                 "fidelity": "measured",
                 "compatibility": "partial",   # AudioInfo 字段比对未落地（notMeasured）
-                "speed": ("measured" if data.get("meta", {}).get("speedMeasured")
-                          else "notMeasured"),
+                "speed": speed_cov,
                 "robustness": "notImplemented",
-                "resource": "notMeasured",
+                "resource": res_cov,
             },
+            # D6 的出处（数字不复制，见 docs 的 D6 与"唯一真相来源"约定）
+            "resourceProbe": res_info,
             "partial": partial,
             "total": len(all_tracks),
             "evaluated": len(results),
@@ -888,13 +983,18 @@ def _write_md(report: dict, path: Path) -> None:
     meta, summary = report["meta"], report["summary"]
     cov = meta.get("coverage", {})
     cov_txt = "、".join(f"{k}={v}" for k, v in cov.items())
+    # 覆盖度提示**按实际值生成**：原先这里是硬编码的"speed/resource/robustness 未采集"，
+    # 跑过 `perf`（speed=measured）之后仍会这么写 —— 那是让文档与数据打架的写法。
+    missing = [k for k, v in cov.items() if v not in ("measured", "partial")]
+    cov_hint = ("（" + "、".join(f"{k}={cov[k]}" for k in missing) + " 未采集，见 meta.coverage）"
+                if missing else "（六维度均已采集或已标注口径，见 meta.coverage）")
     lines = [
         "# musics 全曲评估摘要（自动生成）",
         "",
         f"- 生成时间：{meta['generatedAt']}　SDK：{meta['sdk']}　档位：`{meta['buildProfile']}`",
         f"- 依据：`docs/music-quality-benchmark.md`；ffmpeg：{meta.get('ffmpeg', '?')}",
         f"- 范围：{'partial（%s/%s 条）' % (meta.get('evaluated'), meta.get('total')) if meta.get('partial') else '全量'}",
-        f"- 维度覆盖：{cov_txt}（speed/resource/robustness 未采集，见 meta.coverage）",
+        f"- 维度覆盖：{cov_txt}{cov_hint}",
         f"- 汇总：byVerdict={json.dumps(summary.get('byVerdict', {}), ensure_ascii=False)}　"
         f"byFormat={json.dumps(summary.get('byFormat', {}), ensure_ascii=False)}",
         "",
@@ -916,6 +1016,10 @@ def _write_md(report: dict, path: Path) -> None:
         notes = [t.get("verdictReason", "")]
         if t.get("oursStale"):
             notes.append("⚠陈旧导出")
+        # 倍速低置信/无效必须与数字同框出现：否则表格里的"倍速"会被当成结论引用。
+        perf_conf = (perf.get("ours") or {}).get("confidence")
+        if perf_conf:
+            notes.append("⚠倍速" + ("低置信" if str(perf_conf).startswith("low") else "不可用"))
         if t.get("refsDropped"):
             notes.append(f"参照失效:{','.join(t['refsDropped'])}")
         if t.get("noiseFloorNote"):
