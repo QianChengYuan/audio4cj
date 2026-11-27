@@ -59,7 +59,7 @@
 | `lag` | 本库相对主参照的整样本位移 | 无损素材必须 `lag == 0`（无损链路无位移；非 0 即对齐异常，整条结果判 FAIL）。对齐用全曲中段窗口估计（解码器无时钟漂移，位移全曲恒定） |
 | 长度差 | 交错样本数差 | 无损：`0`。MP3：≤ **9216** 交错样本（引用 `golden_test.cj` 的编码器延迟+填充帧上限，常量以该文件为准） |
 | `maxAbsDiff` | 对齐后逐样本最大绝对差 | 无损：≤ **`GT_TOLERANCE`**（引用 `golden_test.cj`，实测本库与 ffmpeg 逐位相同，容差只为吸收 1 ULP）。MP3：只报告不判定（改用下一口径） |
-| 对齐后残差能量比 | 基准能量 / 对齐后差值能量（线性比值） | 仓库侧 MP3 判据：≥ **`GT_ENVELOPE_MIN_SNR_RATIO`**（= 90 dB，常量与实测依据见 `golden_test.cj`）。musics 全量评估仍按噪声底口径定性（见下行） |
+| 对齐后残差能量比 | 基准能量 / 对齐后差值能量（线性比值） | 仓库侧 MP3 判据：≥ **`GT_ENVELOPE_MIN_SNR_RATIO`**（= 90 dB，常量与实测依据见 `golden_test.cj`）。**作用域**：对齐用全曲**单一**位移（上界 9216 交错样本），故对「分段位移 / 丢帧 / 局部错位」有效，对「单一全局位移」（会被对齐器吸收）与「曲内漂移 slip」仍盲（M2 对 slip 仅 11%，须分段对齐）——详见 `golden_test.cj` 该常量注释。musics 全量评估仍按噪声底口径定性（见下行） |
 | `residualRmsDb` | 对齐后残差 RMS / 信号 RMS，报 dB | MP3：报告值与噪声底（参照互比的最大值）并列呈现；残差 ≤ 噪声底 + 6 dB 视为 `within-noise`，否则 `OUTLIER`（只在报告里定性，不作为构建门禁） |
 | 滑窗疑点 | 残差滑窗 RMS（M2 方法），中位数 + k×1.4826·MAD 阈值 | 报告最大窗 RMS、位置（ms）与超阈窗数；用于**定位**而非判定 |
 
@@ -115,8 +115,12 @@
 **报告产物**（均落 `eval_work/music/reports/`）：
 
 - `music_eval.json` —— 机器可读全量结果。顶层含：
-  - `meta`：日期、SDK、构建档位、ffmpeg/sndfile/numpy/platform 版本、PCM 口径
-    （`f32le-interleaved`）、**生效常量快照**（`constants`，可复现性）、
+  - `meta`：日期、**工具链双轨记账**（`declaredMinSdk` = `cjpm.toml` 的
+    `cjc-version`，供判定；`actualToolchain` = `cjc --version` 原文 +
+    `actualToolchainPath`，供复现；`declaredBuildProfile` = `compile-option` 原文。
+    **两者不可混读**：前者是门槛声明下限，后者才是本次实测的编译器。档位是否真的
+    生效只能看构建日志，本报告只记声明）、ffmpeg/sndfile/numpy/python/platform 版本、
+    PCM 口径（`f32le-interleaved`）、**生效常量快照**（`constants`，可复现性）、
     **维度覆盖**（`coverage`，按**实际采集状态**生成，不是写死的占位：
     `speed` 要求"覆盖全量 **且** 每条都没有 `confidence` 标记"才算 `measured`，
     只跑 `--only` 子集、或有任一低置信/无效条目都记 `partial`；
@@ -169,6 +173,21 @@ python scripts/diag/music_eval.py all    [--only 关键字]          # scan→re
      （`fffloat`）的残差 **−121.3 ~ −123.3 dB**，lag 仍为 2257、长度差 1332~2833 帧
      （在 `MP3_MAX_LEN_DIFF` 内）。该次修复内容见 `CHANGELOG.md` 的未发布段
      （MP3 标度因子增益被重复施加）。
+     - **频带级证据（补"残差是全局标量"的缺口）**：同一份报告（`generatedAt`
+       `2026-11-27T21:54:30`）对每条素材给出 `tracks[].bandDb` —— 对齐后**中段 8 s**
+       窗口、Hann 窗、6 个频带的能量比（常量见 `scripts/diag/music_eval.py` 的
+       `BAND_WINDOW_SECONDS` / `BAND_EDGES_HZ`）。17 条 MP3 × 6 带的最大偏差
+       **2.6e-05 dB**（8–11k 4.0e-06、11–16k 3.7e-06），即机器零；修复前只留有
+       `baihu_105s` 单片段 t=5.23 s 的 8.1 dB（10.2 kHz）—— **素材/窗口/度量都不同，
+       不可相减**。局限：`bandDb` 只取中段 8 s，不覆盖全曲每一时刻；全曲保证来自
+       逐样本残差（残差是各带误差能量的上界，但**不能**据此归因到某个频带，频带归因
+       仍以 M4 为准）。
+     - **这份报告跑在什么工具链上（2026-11-27 起记账）**：`meta.declaredMinSdk`
+       （= `1.1.0`，**门槛判定的声明下限**）、`meta.actualToolchain`（实测 = **1.2.0**，
+       `C:\CodeTools\cangjie\cangjie_1.2.0\bin\cjc.EXE`）、`meta.declaredBuildProfile`
+       （`-O2 -Woff unused`）。同代码在 1.2.0 上复跑，17 条 verdict 与残差
+       **逐位复现（drift 0.0）** ⇒ **正确性结论与工具链档位无关**；倍速类结论不在此列
+       （同代码跨 SDK 可差约 1.6 倍，须在 1.1.0 上另跑一轮）。
    - **历史沿革（当时的口径，不得与现状并列引用）**：2026-11-04 首测 MP3 全部 `OUTLIER`
      （−29 ~ −41 dB）；2026-11-24 复测仍全部 `OUTLIER`（−28.6 ~ −41.1 dB，最差频带
      8–11k 为主、11–16k 次之，另有 3 条落在 2–4k）—— 当时修掉的 count1 掩码回绕 /
