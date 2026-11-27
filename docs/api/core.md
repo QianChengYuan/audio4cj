@@ -275,7 +275,7 @@ main() {
 
 ```cangjie
 // package audio4cj（根包）
-public let AUDIO4CJ_VERSION = "0.3.1"
+public let AUDIO4CJ_VERSION = "0.3.2"
 ```
 
 ```cangjie
