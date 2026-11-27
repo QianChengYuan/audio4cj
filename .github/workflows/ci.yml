@@ -106,6 +106,26 @@ jobs:
       - name: cjpm build
         run: cjpm build
 
+      # 【为什么要有这一步】性能红线 150×（`mp3_throughput_test.cj` 的
+      # `MP_RED_LINE`）是在 **-O2** 下校准的。历史上出现过"没设 -O 却按优化档位
+      # 解读数字"（评估文档的 38 倍那次），此后档位必须能在 CI 里被看见，而不是
+      # 只在 cjpm.toml 里被声明。`cjpm build -V` 会打印真实的 cjc 命令行。
+      # 只在 Linux 见证一次：三个 job 读的是同一份 cjpm.toml，重复三处只会带来
+      # 三套 shell 语法分叉。命中缓存时不会产生编译命令行，此时只告警、不判失败。
+      - name: 确认构建档位（-O2）随 CI 生效
+        run: |
+          log="$RUNNER_TEMP/verbose-build.log"
+          cjpm build -V > "$log" 2>&1 || { cat "$log"; exit 1; }
+          if grep -q "Compiling package" "$log"; then
+            grep -q -- "-O2" "$log" || {
+              echo "::error::实际 cjc 命令行里没有 -O2（红线 150× 以 -O2 为基准）"
+              exit 1
+            }
+            echo "已确认 -O2 出现在实际 cjc 命令行 ✓"
+          else
+            echo "::warning::本次构建未产生编译命令行（缓存命中），档位无法见证"
+          fi
+
       - name: 确认无 C 依赖残留
         run: |
           test ! -e third-party && test ! -e build.cj
