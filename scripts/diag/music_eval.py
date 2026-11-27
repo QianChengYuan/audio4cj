@@ -38,6 +38,7 @@ import hashlib
 import json
 import platform
 import re
+import shutil
 import statistics
 import subprocess
 import sys
@@ -150,20 +151,46 @@ def _sndfile_available() -> bool:
         return False
 
 
-def _sdk_and_profile() -> tuple[str, str]:
-    """从 cjpm.toml 取最低声明 SDK 与构建档位（meta 里要写，口径纪律）。"""
-    sdk, profile = "未知", "未知"
+def _toolchain_meta() -> dict:
+    """工具链与构建档位的**双轨记账**（口径纪律，2026-11-27）。
+
+    【为什么必须拆字段】旧版把 `cjpm.toml` 的 `cjc-version` 直接写进 `meta.sdk`，
+    而那是**门槛判定的声明下限**，不是本次实测用的编译器。读者会把
+    `"sdk": "1.1.0"` 读成"这份报告跑在 1.1.0 上"，于是开发机（1.2.0）量出的数字
+    被当成门槛口径引用 —— 同一份代码跨 SDK 实测可差约 1.6 倍。现在拆开：
+
+      · `declaredMinSdk`       —— `cjpm.toml` 的 `cjc-version`，供**判定**（红线基准）；
+      · `declaredBuildProfile` —— `cjpm.toml` 的 `compile-option` 原文，供**复现**；
+      · `actualToolchain`      —— `cjc --version` 原文，供**复现**；
+      · `actualToolchainPath`  —— `cjc` 在 PATH 上的实际位置（多 SDK 机器上区分来源）。
+
+    【这两个字段堵不住的洞】它们都只是**声明**：`-O2` 是否真的在构建里生效，
+    只能看构建日志。历史教训是"没设 `-O` 却按优化档位解读数字"（评估文档里
+    38 倍那次），所以这里只记原文、**不推断是否生效**。
+    """
+    meta = {
+        "declaredMinSdk": "未知",
+        "declaredBuildProfile": "未知",
+        "actualToolchain": "未知",
+        "actualToolchainPath": None,
+    }
     try:
         text = (REPO / "cjpm.toml").read_text(encoding="utf-8")
         m = re.search(r'cjc-version\s*=\s*"([^"]+)"', text)
         if m:
-            sdk = m.group(1)
+            meta["declaredMinSdk"] = m.group(1)
         m = re.search(r'compile-option\s*=\s*"([^"]+)"', text)
         if m:
-            profile = m.group(1)
+            meta["declaredBuildProfile"] = m.group(1)
     except OSError:
         pass
-    return sdk, profile
+    try:
+        text = _run(["cjc", "--version"]).strip()
+        meta["actualToolchain"] = " / ".join(line.strip() for line in text.splitlines() if line.strip())
+    except Exception as e:                                     # noqa: BLE001
+        meta["actualToolchain"] = f"未知（{type(e).__name__}）"
+    meta["actualToolchainPath"] = shutil.which("cjc")
+    return meta
 
 
 def _sha256(path: Path) -> str:
@@ -889,7 +916,7 @@ def _resource_probe_meta() -> tuple[str, dict]:
 
 def cmd_analyze(only: str | None) -> None:
     data = _load_manifest()
-    sdk, profile = _sdk_and_profile()
+    toolchain = _toolchain_meta()
     all_tracks = data["tracks"]
     results = []
     for tr in _iter_tracks(data, only):
@@ -931,7 +958,10 @@ def cmd_analyze(only: str | None) -> None:
     report = {
         "meta": {
             "generatedAt": datetime.datetime.now().isoformat(timespec="seconds"),
-            "sdk": sdk, "buildProfile": profile,
+            # 工具链双轨：declared* 供判定、actual* 供复现（语义见 _toolchain_meta）。
+            # 旧字段 `sdk`/`buildProfile` 已拆掉 —— 它们把"声明下限"写成了"实测档位"。
+            **toolchain,
+            "python": platform.python_version(),
             "ffmpeg": data.get("meta", {}).get("ffmpeg"),
             "sndfile": data.get("meta", {}).get("sndfile", "unknown"),
             "numpy": np.__version__,
@@ -991,7 +1021,11 @@ def _write_md(report: dict, path: Path) -> None:
     lines = [
         "# musics 全曲评估摘要（自动生成）",
         "",
-        f"- 生成时间：{meta['generatedAt']}　SDK：{meta['sdk']}　档位：`{meta['buildProfile']}`",
+        f"- 生成时间：{meta['generatedAt']}",
+        f"- 声明下限 SDK：{meta.get('declaredMinSdk')}（门槛判定口径，**不是**本次实测的工具链）"
+        f"　声明档位：`{meta.get('declaredBuildProfile')}`",
+        f"- 实测工具链：{meta.get('actualToolchain')}"
+        f"（`{meta.get('actualToolchainPath')}`）　Python：{meta.get('python')}",
         f"- 依据：`docs/music-quality-benchmark.md`；ffmpeg：{meta.get('ffmpeg', '?')}",
         f"- 范围：{'partial（%s/%s 条）' % (meta.get('evaluated'), meta.get('total')) if meta.get('partial') else '全量'}",
         f"- 维度覆盖：{cov_txt}{cov_hint}",
