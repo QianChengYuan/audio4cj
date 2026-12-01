@@ -38,6 +38,62 @@
   远低于无损链路沿用的 ±1.0 dB 频带容差。修复前该缺陷的频带证据只有 `baihu_105s`
   单片段单时刻的 8.1 dB（10.2 kHz）—— **素材、窗口与度量均不同，不可相减**。
 
+### 修复（2026-12-02 缺陷审查轮）
+
+对本库做了一轮逐文件人工审查 + ffmpeg 差分实测，修复以下真实缺陷（每条都有新增
+回归用例或实测复现记录，见 `src/test/bugfix_regression_test.cj`）：
+
+- **APEv2 标签恒为空**：头部 `item_count` / `flags` 读偏 4 字节（12/16 → 16/20），
+  带 header 的 APEv2 被判定为无标签直接返回。修复后 mutagen 写出的合规 APEv2 可正常读出。
+- **MP3 写标签可能整段丢弃音频**：旧 ID3v2 头声明的长度大于文件实际长度时，
+  写标签会跳过整个文件内容，只留下新标签（实测 33 KB 文件变成 82 字节）。
+  现在声明长度超过文件即按 0 处理，并校验 `total <= f.length`。
+- **Vorbis 多声道（residue type 2）解码错误**：交织残差长度误用 `n * 2`，
+  6 声道只解出 1/3 分量（与 ffmpeg 参考波形 NCC 仅 0.34）。改为 `n * ch`
+  后 6 声道 NCC = 1.000000（声道顺序按 Vorbis 规范 `[FL,FC,FR,RL,RR,LFE]` 保留）。
+- **MP3 强度立体声帧崩溃**：`slice(576, left.size)` / `slice(off, left.size)`
+  越界抛 `IndexOutOfBoundsException`；改为按剩余长度切片。既有测试语料
+  恰好从未出现 IS 帧，故长期漏检。
+- **FLAC 封面写后读不回**：读标签窗口固定 256 KB，写侧无上限，封面 base64
+  超过窗口后 `readTags` 连标题都读不到。窗口改为按需扩张（≤16 MB），
+  写侧同时补 24 位块长上限校验。
+- **FLAC 高采样率帧头截断**：96 kHz / 88.2 kHz 只写 16 位码点，实际输出
+  30464 Hz / 22664 Hz（播放速度 3.15×）。补 4 位码点映射（96k→code 11 等）
+  与 8/16 位扩展字段。
+- **NaN / ±Inf 样本抛标准库异常**：`Int64(x)` 在钳位之前求值，浮点 NaN/Inf
+  会让 `wavBytes` / `flacBytes` 抛 `OverflowException`。改为浮点域钳位
+  （NaN→0，±Inf→量程边界）。
+- **Ogg granule 溢出**：`hi * 4294967296 + lo` 在 hi ≥ 0x80000000 时抛
+  `OverflowException`；现在 hi 超界按「不可知」处理（-1）。
+- **MP3 gapless 未生效**：LAME 标签起点偏移错 4 字节且只认 "LAME" 版本串
+  （ffmpeg 写 "Lavc"，另有编码器写 "Lavf"），封装延迟/填充从未被扣除；
+  同时补上合成滤波器组预热尾巴 529 样本与 Xing/Info 锚点帧跳过。修复后
+  单声道 fixture 输出 88200 个样本（= 88200 帧）、立体声 88200 个样本
+  （= 44100 帧），与 ffmpeg 逐样本 lag 0（残差约 -125 dB），
+  `info().totalFrames` 与 `seekTo()` 统一为交付坐标。
+- **截断 WAV 静默补零**：`data` 声明长度大于文件实际长度时，短读的整段
+  对齐缓冲（尾部为零）被当有效采样交付，凭空多出静音帧且 `info()` 时长虚高。
+  现在只交付真实读到的完整帧，`data` 长度同时裁剪到文件实际可用字节。
+- **8-bit 奇数样本 WAV 缺 RIFF 填充**：`data` 为奇数长度时未补 1 字节，
+  chunk 边界错位。现在按 RIFF 规范补 pad 并把填充计入 RIFF 块长。
+
+同时修掉一批只在代码层确认、难以构造语料触发的隐患：FLAC 帧内临时缓冲
+（`FlacScratch`）随变块大小无界增长；FLAC seek 落在帧中间时交付帧计数
+少记 `pending` 余量；WAV 读取器构造失败不关闭底层文件（句柄泄漏）；
+WAV `WAVE_FORMAT_EXTENSIBLE` 且 `fmt` 块过短时把浮点当整型解；`readFrames`
+的 `limitFrames * channels` 乘法溢出；`wavBytes` 采样率/声道上限校验；
+Vorbis 码本 `entries * dimensions`、`lookup_values` 无上限（可致 GB 级预分配）；
+ID3v2.4 帧格式标志（数据长度指示/压缩/加密）未跳过；`hasNoStandardFields`
+漏判 discTotal / lyrics；标签写入临时文件改为唯一名（避免并发写互相截断）。
+
+### 测试
+
+- 新增 `src/test/bugfix_regression_test.cj`（8 个用例）：截断 WAV 不补零、
+  8-bit 奇数样本补 pad、NaN/Inf 钳位、FLAC 88.2k/96k/192k 往返、MP3 gapless
+  与 seek 口径、Ogg-FLAC 时长、旧 ID3v2 声明长度过大时写标签保留音频、
+  MP3 IS 帧不越界崩溃。
+- 仓库侧全量 `cjpm test`：**346 / 346** 通过，`SKIPPED = 0`（2026-12-02，SDK 1.2.0）。
+
 ## 0.3.1
 
 ### 修复

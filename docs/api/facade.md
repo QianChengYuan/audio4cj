@@ -87,8 +87,9 @@ public static func open(path: String): AudioFile
 [`readTags`](#312-readtags静态m3-新增) 读取。
 
 > **关于 Ogg-FLAC 的 `totalFrames`**：Ogg 封装 FLAC 的 `STREAMINFO` 常把总样本数写成 0
-> （编码器写 Ogg 时未必能预知长度），此时 `info().totalFrames` 如实返回 **`-1`「不可知」**
-> —— 这是契约行为（见契约 1），不是缺陷。
+> （编码器写 Ogg 时未必能预知长度）。此时本库会扫描 Ogg 页、取**末页 granule** 作为总样本数，
+> 使 `info().totalFrames` / `durationMs` 可用；只有末页 granule 同样不可得时才返回
+> **`-1`「不可知」**（契约 1 的兜底）。该补算不改动解码路径，`readAll()` 交付帧数与之一致。
 
 > **依赖提示**：**本库不依赖任何第三方代码**（`wav`、`flac`、`mp3`、`ogg`+`flac`、`ogg`+`vorbis`
 > 都是纯仓颉实现），因此既没有静态链接进来的 C 代码，也不需要 C 工具链。
@@ -274,7 +275,7 @@ public func seekTo(timestampMs: Int64): Int64
 |---|---|
 | `timestampMs` | 目标时间戳（毫秒） |
 
-**返回值**：**实际落点毫秒**（不是请求值）。WAV 为按帧线性定位，二者一致；其他格式若只能近似定位，返回值会与请求值不同。
+**返回值**：**实际落点毫秒**（不是请求值）。WAV 为按帧线性定位，二者一致；其他格式若只能近似定位，返回值会与请求值不同。MP3 返回的是**交付坐标**（已扣除 LAME 封装延迟 / 尾部填充与解码器预热），并按整帧（1152 或 576 个样本）量化，因此 `seekTo(0)` 精确返回 `0`，而 `seekTo(500)` 可能返回 510 / 512 这类帧边界值。
 
 **抛出**：
 
@@ -371,7 +372,11 @@ public static func writeTags(path: String, tag: Tag): Unit
 | **音频数据逐位不动** | 音频帧、APEv2 / ID3v1 尾部原样保留 | 音频帧原样平移；STREAMINFO / SEEKTABLE / PICTURE / PADDING 等既有块逐位保留（SEEKTABLE 的偏移是相对首帧的，平移安全） |
 | 载体与编码 | 只输出 ID3v2.3，文本统一 UTF-16（带 BOM） | VORBIS_COMMENT 块，文本 UTF-8；封面写 `METADATA_BLOCK_PICTURE` 条目（base64） |
 | 只写标准字段 | 同左：`title` / `artist` / `album` / `albumArtist` / `year` / `genre` / `track` / `trackTotal` / `disc` / `discTotal` / `lyrics` / `comment` / `composer` / `coverArt` + `coverMime`；**`extra` 兜底字段不写入** | 同左 |
-| 原子落盘 | 先写 `<path>.a4cj_tmp` 再换名覆盖；任一步失败，原文件完整保留 | 同左 |
+| 原子落盘 | 先写 `<path>.a4cj_tmp.<毫秒时间戳>`（唯一名，避免并发写互相截断）再换名覆盖；任一步失败，临时文件清理、原文件完整保留 | 同左 |
+
+> **旧标签长度异常**：MP3 写入前会读取旧 ID3v2 头声明的长度；若该长度超过文件实际大小
+> （文件被截断或头部损坏），按 `0` 处理，**绝不因此跳过音频数据** —— 修复前该情形会把
+> 整个文件内容当成"旧标签"跳过，写完后只剩新标签。
 
 写后 `readTags(path)` 可读回一致的标准字段值。`None` 字段不产生帧/条目（连续写两次，第二次的值完整替换第一次）。
 
@@ -380,7 +385,7 @@ public static func writeTags(path: String, tag: Tag): Unit
 | 情形 | 异常 |
 |---|---|
 | MP3 / FLAC 之外的容器（含无法识别的格式） | `FormatNotSupportedException` |
-| 标签序列化结果超过上限（MP3 16 MB）/ 块链损坏 | `Audio4CjException` |
+| 标签序列化结果超过上限（MP3 的 ID3v2 为 16 MB；FLAC 的 VORBIS_COMMENT 块受 24 位块长限制同样为 16 MB）/ 块链损坏 | `Audio4CjException` |
 | 文件不存在 / 无权限 / 换名失败 | `std.fs` 的 `FSException` |
 
 ```cangjie

@@ -250,6 +250,8 @@ func dumpExtras(tag: Tag): Unit {
 - **标签写入是安全子集**（v0.2.0）：只覆盖 MP3（ID3v2.3）与 FLAC（Vorbis comment）两个容器；只写**有值的标准字段**，`extra` 兜底字段不回写（键名体系歧义，宁可丢弃也不写错）；音频数据逐位保留，原子落盘。详见 [facade.md 的 `writeTags`](facade.md#3121-writetags静态v020-新增安全子集)；
 - **Speex 注释头未覆盖**：Speex 的注释机制与 Vorbis comment 的两种 magic（`\x03"vorbis"` / `"OpusTags"`）都不同，因此对 Speex 返回**空 `Tag`**（不报错）；
 - **FLAC 封面的两条载体**：原生 FLAC 的 `PICTURE` 块（元数据块类型 6）与 Vorbis comment 的 `METADATA_BLOCK_PICTURE`（base64 编码的同一结构）**均已支持**，两者共用同一份解析实现。同一文件两者并存时**注释头优先、`PICTURE` 块补空**；同一文件有多个 `PICTURE` 块时 **front cover（图片类型 3）优先**，同类型先到者胜；
+- **FLAC 标签读取窗口按需扩张**：默认从文件头 256 KB 起扫描，若该窗口内**只有封面、没有标准字段**就继续翻倍（上限 16 MB）。因此数百 KB 的 `METADATA_BLOCK_PICTURE` 不再让 `readTags` "读不到标签"；超过 16 MB 的封面会被放弃（返回其余标准字段）；
+- **标签写入上限**：MP3 的 ID3v2 序列化结果上限 16 MB；FLAC 的 `VORBIS_COMMENT` 块受 24 位块长限制同样以 16 MB 为界，超限抛 `Audio4CjException`，原文件不动。写入前会校验旧 ID3v2 头声明的长度不超过文件实际大小（否则按 0 处理），因此损坏的旧头不会导致音频丢失；
 - **封面条目不会被塞进 `extra`**：`METADATA_BLOCK_PICTURE` 的 base64 文本可达数十至数百 KB，且对使用者没有可用的文本语义 —— 解不出图片时**静默跳过**，而不是把它灌进 `Tag.extra`；
 - **MP4 的 `moov` 只覆盖文件头与文件尾两种布局**：先查头部窗口（faststart），未命中再查尾部窗口（主流封装工具的默认行为）。理论上 `moov` 只在这两端，若遇到中间布局的文件则读不到标签；
 - **OGG 只取首个逻辑流的注释头**：Ogg 允许一个文件内复用多条逻辑流（音视频复用即为典型），本实现只解析**首个带 BOS 标志**的流，不把不同 serial 的包混拼；
