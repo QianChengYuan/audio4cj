@@ -175,6 +175,11 @@ protected func hdrCompare(h1: Array<UInt8>, h2: Array<UInt8>): Bool {
     if (((h1[2] ^ h2[2]) & 0x0C) != 0) {
         return false
     }
+    // 【为什么不比较声道模式（h[3] 高 2 位）】实测发现 Xing/Info 锚点帧的帧头
+    // 模式与后续音频帧可以不同（例：ffmpeg 产出的 CBR 文件锚点写 stereo、
+    // 音频帧写 joint stereo）。比较模式会让锚点帧被判为"不是同一串流"，
+    // 首帧识别直接整体后移到下一帧，Xing/LAME 信息随之全部丢失。
+    // 逐帧声道数不一致由解码侧按锚点声道数搬运时自行兜底。
     if ((hdrIsFreeFormat(h1) && !hdrIsFreeFormat(h2)) || (!hdrIsFreeFormat(h1) && hdrIsFreeFormat(h2))) {
         return false
     }

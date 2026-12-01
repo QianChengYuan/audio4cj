@@ -541,7 +541,14 @@ public class AudioFile <: Resource {
         }
 
         let maxSamples = if (channels > 0) {
-            limitFrames * channels
+            // limitFrames * channels 在 readFrames(Int64.Max) 时会溢出并抛
+            // 标准库 OverflowException；先夹到 Int64 可表示范围（更远的帧数
+            // 反正也不可能真的读出来）。
+            if (limitFrames > Int64.Max / channels) {
+                Int64.Max
+            } else {
+                limitFrames * channels
+            }
         } else {
             0
         }

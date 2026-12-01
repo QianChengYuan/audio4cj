@@ -31,8 +31,8 @@ protected func parseApev2(data: Array<UInt8>): Tag {
     if (data.size < APE_FOOTER_SIZE) {
         return tag
     }
-    let itemCount = readU32LeAt(data, 12)
-    let flags = readU32LeAt(data, 16)
+    let itemCount = readU32LeAt(data, 16)
+    let flags = readU32LeAt(data, 20)
     // flags bit31 = header 存在；本函数入参即自 header 起，故 items 从 32 开始
     let hasHeader = (flags & 0x80000000) != 0
     if (!hasHeader) {

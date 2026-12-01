@@ -54,11 +54,33 @@ public func wavBytes(buffer: AudioBuffer, bitsPerSample!: Int64 = 16): Array<UIn
     let channels = buffer.channels
     let sampleRate = buffer.sampleRate
 
-    let out = Array<UInt8>(WAV_HEADER_BYTES + data.size, repeat: 0)
+    // 头部各字段是 16/32 位无符号：先把会溢出的组合拦下来，否则
+    // UInt32(sampleRate*channels*bps) 会抛标准库 OverflowException（逃出本库契约）。
+    if (sampleRate <= 0 || sampleRate > 0xFFFFFFFF) {
+        throw Audio4CjException("wavBytes: 采样率 ${sampleRate} 超出 WAV 可表示范围（1..4294967295）")
+    }
+    if (channels > 0xFFFF) {
+        throw Audio4CjException("wavBytes: 声道数 ${channels} 超出 WAV 可表示范围（1..65535）")
+    }
+    if (channels * bps > 0xFFFF) {
+        throw Audio4CjException("wavBytes: 块对齐字节数 ${channels * bps} 超出 16 位上限")
+    }
+    if (sampleRate > 0xFFFFFFFF / (channels * bps)) {
+        throw Audio4CjException("wavBytes: 采样率 × 声道 × 字节 / 秒 超出 32 位上限")
+    }
+
+    // RIFF 规定每个块的字节数为奇数时补一个 0 填充字节（块长不含填充）。
+    let pad: Int64 = if (data.size % 2 != 0) {
+        1
+    } else {
+        0
+    }
+
+    let out = Array<UInt8>(WAV_HEADER_BYTES + data.size + pad, repeat: 0)
     var p: Int64 = 0
     p = putAscii(out, p, "RIFF")
-    // RIFF 块长度 = 文件总长 - 8（"RIFF" 与长度字段自身不算在内）
-    p = putU32(out, p, UInt32(WAV_HEADER_BYTES - 8 + data.size))
+    // RIFF 块长度 = 文件总长 - 8（"RIFF" 与长度字段自身不算在内），含填充字节
+    p = putU32(out, p, UInt32(WAV_HEADER_BYTES - 8 + data.size + pad))
     p = putAscii(out, p, "WAVE")
     p = putAscii(out, p, "fmt ")
     p = putU32(out, p, 16) // fmt 块长度：PCM 整型固定 16

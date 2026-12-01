@@ -22,6 +22,11 @@ import std.collection.ArrayList
  *   展开公式与 stb 的 `STB_VORBIS_DIVIDES_IN_CODEBOOK` 未定义路径一致。
  * ========================================================================== */
 
+/// lookup_values 的实现上限：真实码本远小于此，超过即视为畸形/恶意 setup 头。
+/// 取 1<<22（约 419 万项）：展开后 Int64 中间数组 32 MB、Float32 表 16 MB，
+/// 有界可恢复；而规范允许的极端值（1.1e12 项）会直接吃光内存。
+private let VORBIS_MAX_LOOKUP_VALUES: Int64 = 1 << 22
+
 /// Vorbis 码本。
 protected class VorbisCodebook {
     /// 每个码字向量的维度。
@@ -152,10 +157,21 @@ protected class VorbisCodebook {
                 }
                 book.lookupValues = values
             } else {
+                if (book.dimensions > Int64.Max / book.entries) {
+                    throw CorruptedFileException("Vorbis 码本 lookup_values 乘法溢出")
+                }
                 book.lookupValues = book.entries * book.dimensions
             }
             if (book.lookupValues <= 0) {
                 throw CorruptedFileException("Vorbis 码本 lookup_values 为 0")
+            }
+            // 规范没有给 lookup_values 上限，但它是文件字段直接换算出来的：
+            // 65535 条目 × 16777215 维 ≈ 1.1e12 项，光 Int64 数组就要 8.8 TB。
+            // 真实码本远小于此（数百到数万项），超过上限按损坏拒绝，
+            // 避免 20 KB 的畸形 setup 头触发 GB 级预分配。
+            if (book.lookupValues > VORBIS_MAX_LOOKUP_VALUES) {
+                throw CorruptedFileException(
+                    "Vorbis 码本 lookup_values=${book.lookupValues} 超出实现上限 ${VORBIS_MAX_LOOKUP_VALUES}")
             }
 
             let mults = Array<Int64>(book.lookupValues, repeat: 0)
@@ -166,6 +182,11 @@ protected class VorbisCodebook {
             }
 
             if (book.lookupType == 1) {
+                if (book.dimensions > Int64.Max / book.entries ||
+                    book.entries * book.dimensions > VORBIS_MAX_LOOKUP_VALUES) {
+                    throw CorruptedFileException(
+                        "Vorbis 码本展开尺寸 entries*dim=${book.entries}*${book.dimensions} 超出实现上限")
+                }
                 book.multiplicands = Array<Float32>(book.entries * book.dimensions, repeat: 0.0)
                 var symbol: Int64 = 0
                 while (symbol < book.entries) {

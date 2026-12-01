@@ -237,6 +237,11 @@ private func readVbrFrames(data: Array<UInt8>, bytes: Int64, frameOffset: Int64,
     // Xing / Info：紧随帧头 + CRC + side info 之后
     let xOff = frameOffset + HDR_SIZE + crc + sideInfo
     if (tagEquals(data, xOff, "Xing") || tagEquals(data, xOff, "Info")) {
+        // 先判边界再读 flags：tagEquals 只保证 4 字节，readU32BE 需要 8 字节。
+        // 锚点贴着输入末尾时（内存源/精确长度数组）原先会抛 IndexOutOfBounds。
+        if (xOff + 8 > bytes) {
+            return out
+        }
         let flags = readU32BE(data, xOff + 4)
         if ((flags & 1) != 0 && xOff + 12 <= bytes) {
             // "Info" 是 LAME 写 CBR 时的锚点名；"Xing"/"VBRI" 才是 VBR
@@ -269,8 +274,10 @@ private func readVbrFrames(data: Array<UInt8>, bytes: Int64, frameOffset: Int64,
 /// 解析结果做合理性夹紧（0..8191），离谱值按未知处理（保守不裁剪）。
 private func parseLameHeader(data: Array<UInt8>, bytes: Int64, xOff: Int64, flags: Int64): (Int64, Int64) {
     // out 为 struct 值类型，parseLameHeader 直接改调用方的副本无效——改为返回后再赋值
-    // 从 "Xing"/"Info" 之后逐位回退可选字段，定位 LAME 版本串
-    var p = xOff + 4
+    // 从 "Xing"/"Info"（4 字节）+ flags（4 字节）之后逐位跳可选字段，定位 LAME 版本串。
+    // 【历史缺陷】原实现从 xOff+4 起跳，漏掉 flags 自身的 4 字节，p 恒偏小 4，
+    // 于是永远匹配不到版本串 → lameDelay/Padding 恒 -1 → gapless 裁剪从不生效。
+    var p = xOff + 8
     if ((flags & 1) != 0) {
         p += 4 // frames
     }
@@ -283,15 +290,25 @@ private func parseLameHeader(data: Array<UInt8>, bytes: Int64, xOff: Int64, flag
     if ((flags & 8) != 0) {
         p += 4 // quality
     }
-    if (!tagEquals(data, p, "LAME") || p + 24 > bytes) {
+    if (p + 24 > bytes) {
         return (-1, -1)
     }
-    // 3 字节打包值位于 LAME 版本串起点 +21
+    // 版本串是 9 字节可打印 ASCII：LAME 写 "LAME3.100"，ffmpeg 写 "Lavc..."。
+    // 只要求可打印（不强制 "LAME" 前缀），否则 ffmpeg 产出的文件读不到 gapless。
+    var k: Int64 = 0
+    while (k < 9) {
+        let c = data[p + k]
+        if (c < 0x20 || c > 0x7E) {
+            return (-1, -1)
+        }
+        k += 1
+    }
+    // 3 字节打包值位于版本串起点 +21
     let v = (Int64(data[p + 21]) << 16) | (Int64(data[p + 22]) << 8) | Int64(data[p + 23])
     let delay = v >> 12
     let padding = v & 0xFFF
-    // 合理性：LAME 默认 delay=576，padding 通常 0..3000
-    if (delay <= 8191 && padding <= 8191) {
+    // 12 位字段，取值范围天然是 0..4095；LAME 默认 delay=576
+    if (delay <= 4095 && padding <= 4095) {
         return (delay, padding)
     }
     (-1, -1)
@@ -347,3 +364,4 @@ protected func findFrame(mp3: Array<UInt8>, mp3Bytes: Int64, freeFormatBytesIn: 
     res.frameBytes = 0
     return res
 }
+

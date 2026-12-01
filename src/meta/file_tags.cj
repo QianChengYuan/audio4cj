@@ -3,6 +3,7 @@ package audio4cj.meta
 import std.collection.ArrayList
 import std.fs.*
 import std.io.*
+import std.time.*
 import audio4cj.core.Audio4CjException
 
 /* ============================================================================
@@ -26,11 +27,17 @@ import audio4cj.core.Audio4CjException
  *   → 原子落盘（先写临时文件再换名）。音频帧与 APEv2 / ID3v1 尾部**原样保留**。
  * ========================================================================== */
 
-/// FLAC 元数据块扫描窗口（256 KB）。
+/// FLAC 元数据块扫描窗口（256 KB，不足时按 2 倍增长到 FLAC_MAX_SCAN_LIMIT）。
 ///
 /// VORBIS_COMMENT 块按规范紧随 STREAMINFO 之后，读取文件头部一段即可覆盖；
-/// 即使其间夹杂较大的 PADDING 块，256 KB 也足够。超出窗口视为无标签。
+/// 即使其间夹杂较大的 PADDING 块，256 KB 也足够。超出窗口时**继续扩大窗口重试**
+/// （上限 FLAC_MAX_SCAN_LIMIT）—— 因为 VORBIS_COMMENT 也可能被放在块链末尾，
+/// 前面被几百 KB 的 PICTURE 封面顶着（本库写入器就是这种布局）。
 protected let FLAC_SCAN_LIMIT: Int64 = 256 * 1024
+
+/// FLAC 标签扫描窗口上限：与单块 24 位长度上限（0xFFFFFF）对齐，
+/// 避免"写侧收下 >256 KB 的封面、读侧却永远读不回"的不对称。
+protected let FLAC_MAX_SCAN_LIMIT: Int64 = 16 * 1024 * 1024
 
 /// 读取文件头部的 ID3v2 标签。
 ///
@@ -189,12 +196,41 @@ private func oldId3v2SizeAtHead(f: File): Int64 {
     }
     match (id3v2TotalSize(header)) {
         case Some(total) =>
-            if (total > 10 && total <= ID3V2_MAX_TAG_SIZE) {
+            // 声明的标签长度必须**真实落在文件内**：声明 5 MB 而文件只有 1 MB
+            // 时若照单全收，写侧会从 5 MB 处开始复制，audio 被整段跳过 ——
+            // 曾经因此把 33 KB 的 MP3 写成 82 字节。此时宁可当"无旧标签"，
+            // 把新标签前置、原有全部字节保留。
+            if (total > 10 && total <= ID3V2_MAX_TAG_SIZE && total <= f.length) {
                 total
             } else {
                 0
             }
         case None => 0
+    }
+}
+
+/// 原子落盘：写同目录临时文件 → rename 覆盖。
+///
+/// 临时文件名带毫秒时间戳，避免两个并发写入者共用固定名 `xxx.a4cj_tmp`
+/// 互相截断；任何失败都会在 finally 里删掉自己的临时文件，不留残骸。
+private func atomicReplace(path: String, bytes: Array<UInt8>): Unit {
+    let stamp = DateTime.now().toUnixTimeStamp().toMilliseconds()
+    let tmpPath = "${path}.a4cj_tmp.${stamp}"
+    var done = false
+    try {
+        try (f = File(tmpPath, Write)) {
+            f.write(bytes)
+        }
+        rename(Path(tmpPath), to: Path(path), overwrite: true)
+        done = true
+    } finally {
+        if (!done) {
+            try {
+                remove(Path(tmpPath), recursive: true)
+            } catch (e: Exception) {
+                ()
+            }
+        }
     }
 }
 
@@ -238,22 +274,47 @@ protected func writeMp3TagsToFile(path: String, tag: Tag): Unit {
     }
 
     // 原子落盘：临时文件写完后换名覆盖，任何一步失败原文件都完整保留
-    let tmpPath = "${path}.a4cj_tmp"
-    try (f = File(tmpPath, Write)) {
-        f.write(out.toArray())
-    }
-    rename(Path(tmpPath), to: Path(path), overwrite: true)
+    atomicReplace(path, out.toArray())
 }
 
 /// FLAC 标签：读取文件头部窗口内的元数据块链，取 `VORBIS_COMMENT` 块。
+///
+/// 窗口从 256 KB 起按 2 倍增长（上限 FLAC_MAX_SCAN_LIMIT）：常规文件一遍命中，
+/// 只有"大封面块在前、注释块在后"的布局才会多读几次，避免为了覆盖封面
+/// 而让每次读标签都固定分配 16 MB。
 protected func readFlacTagsFromFile(path: String): Tag {
     var result = Tag()
 
     try (f = File(path, Read)) {
-        let head = Array<UInt8>(FLAC_SCAN_LIMIT, repeat: 0)
-        let got = f.read(head)
-        if (got > 0) {
+        var limit = FLAC_SCAN_LIMIT
+        while (true) {
+            if (limit > f.length) {
+                limit = f.length
+            }
+            if (limit <= 0) {
+                break
+            }
+            let head = Array<UInt8>(limit, repeat: 0)
+            f.seek(SeekPosition.Begin(0))
+            let got = f.read(head)
+            if (got <= 0) {
+                break
+            }
             result = parseFlacMetadata(safeSlice(head, 0, got))
+            if (!result.hasNoStandardFields()) {
+                break
+            }
+            // 读满整个文件（或已到上限）就结束：limit 每轮都会被夹到 f.length，
+            // 若只用 got < limit 判断，小文件会"limit 夹回 fileLen、翻倍后再夹回"
+            // 无限循环（历史缺陷：畸形 FLAC 的 readTags 永久挂起）。
+            if (got < limit || limit >= f.length || limit >= FLAC_MAX_SCAN_LIMIT) {
+                break
+            }
+            limit = if (limit * 2 > FLAC_MAX_SCAN_LIMIT) {
+                FLAC_MAX_SCAN_LIMIT
+            } else {
+                limit * 2
+            }
         }
     }
 
@@ -451,6 +512,10 @@ protected func writeFlacTagsToFile(path: String, tag: Tag): Unit {
         out.add(b)
     }
     // 新 VORBIS_COMMENT：类型 4，isLast = 1
+    if (Int64(newComment.size) > 0xFFFFFF) {
+        throw Audio4CjException(
+            "FLAC VORBIS_COMMENT 块体超出 24 位长度上限（${newComment.size} > ${0xFFFFFF}）：${path}")
+    }
     out.add(0x80u8 | 4u8)
     out.add(UInt8((Int64(newComment.size) >> 16) & 0xFF))
     out.add(UInt8((Int64(newComment.size) >> 8) & 0xFF))
@@ -464,9 +529,5 @@ protected func writeFlacTagsToFile(path: String, tag: Tag): Unit {
     }
 
     // 原子落盘
-    let tmpPath = "${path}.a4cj_tmp"
-    try (f = File(tmpPath, Write)) {
-        f.write(out.toArray())
-    }
-    rename(Path(tmpPath), to: Path(path), overwrite: true)
+    atomicReplace(path, out.toArray())
 }

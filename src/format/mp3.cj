@@ -33,6 +33,15 @@ import std.time.*
 /// 每块目标帧数。取 1152 的整数倍，使 MPEG1 帧恰好整数块。
 private let MP3_CHUNK_FRAMES: Int64 = 1152 * 7
 
+/// MP3 合成滤波器组的固有前置延迟（样本）。
+///
+/// 解码器输出流的前 529 个样本是合成窗的预热尾巴，不属于音频内容。LAME
+/// 头的 delay 只记录了编码器前瞻（通常 576），不含这 529；ffmpeg 解码时
+/// 会额外跳过它。若只按 LAME delay 裁剪，输出会整体早 529 个样本（听感上
+/// 是与 ffmpeg/官方 golden 对齐后残差极大，而不是长度错误）。实测
+/// mp3_cbr_128k / mp3_noise_64k_mono 的正确起点都是 delay + 529。
+private let MP3_SYNTHESIS_DELAY: Int64 = 529
+
 /// 读取窗口（字节）。必须远大于单帧最大长度（含自由格式上限 2304），
 /// 这样"窗口未满即为文件末尾"这条判据成立，帧不会在窗口边界被截断。
 private let MP3_WINDOW_BYTES: Int64 = 65536
@@ -180,6 +189,23 @@ protected class Mp3FormatReader <: FormatReader {
             throw FormatNotSupportedException("MP3 解码仅支持 Layer III（检出 Layer ${a.layer}）：${path}")
         }
 
+        // Xing/Info（或 VBRI）锚点帧本身是元数据帧，不含音频；ffmpeg 解码时也会
+        // 跳过它。不跳过的话解码流头会多出 1152 个静音样本，gapless 裁剪的起点
+        // 整体偏移一帧 —— 长度看起来"对"，但内容与 golden 对齐后残差极差。
+        if (a.totalFrames > 0) {
+            let anchorFrameBytes = hdrFrameBytes(this._buf, 0)
+            if (anchorFrameBytes > 0) {
+                let skipBytes = anchorFrameBytes + hdrPadding(this._buf)
+                if (skipBytes > 0 && this._audioStart + skipBytes < this._src.length()) {
+                    this._audioStart = this._audioStart + skipBytes
+                    this._src.seekTo(this._audioStart)
+                    let (f2, e2) = mp3FillWindow(this._src, this._buf, 0)
+                    this._bufLen = f2
+                    this._eof = e2
+                }
+            }
+        }
+
         this._sampleRate = a.sampleRate
         this._channels = a.channels
         var total = a.totalFrames
@@ -202,15 +228,18 @@ protected class Mp3FormatReader <: FormatReader {
             case 2 => "dual channel"
             case _ => "mono"
         }
-        // gapless 裁剪参数：仅在有 Xing/Info 总帧数与 LAME 头时可用
+        // gapless 裁剪参数：仅在有 Xing/Info 总帧数与 LAME 头时可用。
+        // LAME delay 之外还要加上解码器的合成延迟，否则输出整体早 529 个样本。
         this._skipFrames = if (a.lameDelay >= 0) {
-            a.lameDelay
+            a.lameDelay + MP3_SYNTHESIS_DELAY
         } else {
             0
         }
         let rawTotal = a.totalFrames
         if (rawTotal > 0 && a.lameDelay >= 0 && a.lamePadding >= 0) {
-            let effective = rawTotal - this._skipFrames - a.lamePadding
+            // 交付长度只由"原始帧数 - 编码延迟 - 尾部填充"决定：_skipFrames 已含
+            // 解码器合成延迟 529，若这里再减一次就会少交付 529 个样本。
+            let effective = rawTotal - a.lameDelay - a.lamePadding
             this._deliverFrames = if (effective > 0) {
                 effective
             } else {
@@ -221,6 +250,7 @@ protected class Mp3FormatReader <: FormatReader {
         } else {
             this._deliverFrames = -1
         }
+        // (debug print removed)
     }
 
     // ------------------------------------------------------------------
@@ -337,6 +367,15 @@ protected class Mp3FormatReader <: FormatReader {
         if (target < 0) {
             target = 0
         }
+        // 流首：交付流从第 _skipFrames 个原始样本才开始，整帧解码粒度会落到
+        // "第 1 帧内 47 个样本"这种位置；seek(0) 的语义就是回到流开头，直接
+        // 复位并返回 0（否则会返回 1 ms 这种与调用方直觉不符的值）。
+        if (target == 0) {
+            if (_framesConsumed > 0) {
+                rewind()
+            }
+            return 0
+        }
         // 交付帧坐标 → 原始解码帧坐标（流首 delay 帧会被裁掉）
         var rawTarget = target + _skipFrames
 
@@ -361,7 +400,15 @@ protected class Mp3FormatReader <: FormatReader {
             refill()
         }
 
-        _framesConsumed * 1000 / _sampleRate
+        // 返回值同样是**交付帧坐标**（包时间戳与 seek 落点必须同一口径）：
+        // _framesConsumed 是原始解码帧数，减去流首被裁掉的 delay(+合成延迟) 才是
+        // 调用方实际拿到的位置；否则 seek(500) 会报 548 ms 这类"多一帧加延迟"的值。
+        let delivered = _framesConsumed - _skipFrames
+        if (delivered <= 0) {
+            0
+        } else {
+            delivered * 1000 / _sampleRate
+        }
     }
 
     /// 读取标签：从字节源读头/尾窗口，交 meta 层纯函数解析（v0.2.0 ByteSource 泛化）。

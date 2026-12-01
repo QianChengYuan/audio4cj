@@ -74,7 +74,19 @@ protected class WavFormatReader <: FormatReader {
     public init(source: SeekableByteSource, path: String) {
         this._path = path
         this._src = source
-        parseHeader()
+        // 解析失败必须关掉源：Windows 上未关闭的句柄会一直占用文件。
+        // 其余格式读取器（mp3 / vorbis / ogg-flac）都是 close + rethrow，
+        // 这里原先漏掉了（构造失败泄漏句柄）。
+        try {
+            parseHeader()
+        } catch (e: Exception) {
+            try {
+                source.close()
+            } catch (e2: Exception) {
+                ()
+            }
+            throw e
+        }
     }
 
     // ------------------------------------------------------------------
@@ -113,13 +125,21 @@ protected class WavFormatReader <: FormatReader {
             return None // 意外 EOF：按流结束处理
         }
 
-        let startFrame = _bytesConsumed / frameSize
-        _bytesConsumed += got
+        // 短读（截断文件）时 buf 的 [got, aligned) 还是上一次分配的 0：
+        // 原实现把整个 buf 交给解码器，凭空多出静音帧，且 durationMs 与
+        // 实际数据量不符。这里截到**整帧**：半帧残字节丢弃并终止流。
         let frames = got / frameSize
+        let used = frames * frameSize
+        if (used <= 0) {
+            return None
+        }
+
+        let startFrame = _bytesConsumed / frameSize
+        _bytesConsumed += used
         let timestampMs = startFrame * 1000 / _sampleRate
         let durationMs = frames * 1000 / _sampleRate
 
-        Packet(0, buf, timestampMs, durationMs)
+        Packet(0, buf.slice(0, used), timestampMs, durationMs)
     }
 
     /// 按毫秒寻址。WAV 为线性布局，可直接定位；返回**实际落点毫秒**。
@@ -312,7 +332,17 @@ protected class WavFormatReader <: FormatReader {
                 }
                 if (!dataSeen) {
                     _dataOffset = bodyOffset
-                    _dataSize = size
+                    // data 声明的长度可能大于文件实际剩余字节（截断下载 / 写坏的文件）。
+                    // 按实际可用字节裁剪：否则 info() 时长虚高、seekTo 谎报落点，
+                    // 解码端还会读到不存在的数据。
+                    let avail = _src.length() - bodyOffset
+                    _dataSize = if (avail < 0) {
+                        0
+                    } else if (size > avail) {
+                        avail
+                    } else {
+                        size
+                    }
                     dataSeen = true
                 }
             } else if (matchAsciiAt(ch, 0, "LIST")) {
@@ -365,7 +395,13 @@ protected class WavFormatReader <: FormatReader {
         // WAVE_FORMAT_EXTENSIBLE(0xFFFE)：真实格式在 SubFormat GUID 首 2 字节
         // 布局：offset 16 = cbSize(2)，18 = wValidBitsPerSample(2)，
         //       20 = dwChannelMask(4)，24 = SubFormat GUID(16)
-        if (_audioFormat == 0xFFFE && fmt.size >= 40) {
+        if (_audioFormat == 0xFFFE) {
+            // fmt.size < 40 时 SubFormat GUID 不存在；原实现会退回"整型 PCM"口径，
+            // 把 float 子格式解成噪声。这里按结构非法拒绝。
+            if (fmt.size < 40) {
+                throw CorruptedFileException(
+                    "WAVE_FORMAT_EXTENSIBLE 的 fmt 块过短（${fmt.size} 字节，需 ≥ 40）")
+            }
             let subFormat = Int64(readUInt16LE(fmt, 24))
             _audioFormat = subFormat
         }

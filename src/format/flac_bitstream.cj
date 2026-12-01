@@ -248,7 +248,28 @@ protected class PureFlacKernel <: FlacDecodeKernel {
         this._window = Array<UInt8>(windowBytes(info), repeat: 0)
         this._reader = BitReader(this._window)
         this._scale = Float32(Int64(1) << (info.bitsPerSample - 1))
+
+        // Ogg/FLAC 的 STREAMINFO 常把 total_samples 写成 0（ffmpeg 即如此），
+        // 此时用末页 granule 补出总样本数；扫描后源已 reopen 到元数据起点，
+        // 必须再跳过元数据区回到首帧，否则后续帧解码会从错误位置开始。
+        if (info.totalSamples <= 0) {
+            if (let Some(ogg) <- (source as OggFlacByteSource)) {
+                let scanned = ogg.scanTotalSamples()
+                if (scanned > 0) {
+                    this._totalSamplesOverride = scanned
+                    source.skip(firstFrameOffset)
+                    this._cursor = firstFrameOffset
+                    this._windowFileOffset = firstFrameOffset
+                    this._valid = 0
+                    this._sourceExhausted = false
+                    this._deliveredFrames = 0
+                }
+            }
+        }
     }
+
+    /// Ogg/FLAC 用末页 granule 补出的总样本数；0 表示没有补（原生 FLAC 恒 0）。
+    private var _totalSamplesOverride: Int64 = 0
 
     /// 元数据扫描时缓存的标签块（见 readMetadata 的 collectTags 说明）。
     /// metadata() 据此**零 I/O** 装配标签。
@@ -563,7 +584,11 @@ protected class PureFlacKernel <: FlacDecodeKernel {
 
     /// 总帧数；**0 表示不可知**（与内核接口约定一致）。
     public func totalFrames(): Int64 {
-        _info.totalSamples
+        if (_info.totalSamples > 0) {
+            _info.totalSamples
+        } else {
+            _totalSamplesOverride
+        }
     }
 
     public func readF32Into(bytes: Array<UInt8>, frames: Int64): Int64 {
@@ -653,6 +678,12 @@ protected class PureFlacKernel <: FlacDecodeKernel {
         }
 
         _framesSinceReposition = 0
+        // pending 里可能是"上一帧的尾部"或"上次 seek 留下的帧中间数据"。
+        // 任何 seek 都必须丢弃它并按目标重建；否则在走 SEEKTABLE 重定位的
+        // 分支上（原实现只在"向前不重开"分支清）会把旧 pending 当作新位置的
+        // 数据交付，造成静默错位。
+        _pending = Array<Float32>(0, repeat: 0.0)
+        _pendingRead = 0
 
         // 定位策略：能用 SEEKTABLE 就用它。
         //
@@ -681,10 +712,6 @@ protected class PureFlacKernel <: FlacDecodeKernel {
                 if (!rewind()) {
                     return false
                 }
-            } else {
-                // 即使向前，也要清掉 pending，避免交付错位的样本
-                _pending = Array<Float32>(0, repeat: 0.0)
-                _pendingRead = 0
             }
         }
 
@@ -712,7 +739,11 @@ protected class PureFlacKernel <: FlacDecodeKernel {
                     interleave(frame, _pending, skip, rest)
                 }
                 _pendingRead = 0
-                _deliveredFrames = index
+                // _deliveredFrames 的口径是"内核已产出的样本末端"，而不是
+                // "下一次交付的起点"。pending 已包含 [index, frameEnd) 的全部样本，
+                // 因此这里必须记 frameEnd（原实现记 index，后续整帧交付会少加
+                // rest 个样本 → 再次 seek 时按错误位置前进、静默丢/重样本）。
+                _deliveredFrames = frameEnd
                 positioned = true
             } else {
                 _deliveredFrames = frameEnd
@@ -794,8 +825,9 @@ protected class PureFlacKernel <: FlacDecodeKernel {
     private func repositionTo(offsetFromFirstFrame: Int64, sampleNumber: Int64): Bool {
         _source.reopen()
         let (info, firstFrameOffset, seekPoints, _) = PureFlacKernel.readMetadata(_source, false)
-        if (info.totalSamples != _info.totalSamples || info.sampleRate != _info.sampleRate || info.channels != _info
-            .channels) {
+        if (info.totalSamples != _info.totalSamples || info.sampleRate != _info.sampleRate ||
+            info.channels != _info.channels || info.bitsPerSample != _info.bitsPerSample ||
+            info.maxBlockSize != _info.maxBlockSize) {
             return false // 文件在两次打开之间被替换
         }
 

@@ -220,7 +220,33 @@ private func parseFrames(body: Array<UInt8>, start: Int64, major: Int64, tag: Ta
             break
         }
 
-        var data = safeSlice(body, dataStart, size)
+        // ---- v2.4 帧格式标志（ID3v2.4 §4.1.2）----
+        //
+        // 规范规定格式字节为：0x40 分组、0x08 压缩、0x04 加密、
+        // 0x02 去同步、0x01 数据长度指示器。原实现只处理了去同步，
+        // 于是压缩/加密帧被当成普通文本解出乱码，带长度指示器的帧
+        // 字段开头多出 4 个不可见字符（标题显示为"   标题"）。
+        var payloadStart = dataStart
+        var payloadSize = size
+        if (major == 4) {
+            if ((frameFlags & 0x0Cu8) != 0u8) {
+                // 压缩/加密帧的数据不是可直接解读的文本：整帧跳过，
+                // 但仍按声明长度前进，避免把后续帧边界算错。
+                offset = dataStart + size
+                continue
+            }
+            if ((frameFlags & 0x01u8) != 0u8) {
+                // 前 4 字节是数据长度指示器，不属于字段内容。
+                if (size < 4) {
+                    offset = dataStart + size
+                    continue
+                }
+                payloadStart += 4
+                payloadSize -= 4
+            }
+        }
+
+        var data = safeSlice(body, payloadStart, payloadSize)
 
         // ---- 帧级去同步化（仅 v2.4）----
         if (major == 4 && ((frameFlags & ID3V2_FRAME_FLAG_UNSYNC) != 0u8)) {

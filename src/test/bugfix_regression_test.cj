@@ -1,0 +1,253 @@
+package audio4cj.test
+
+import audio4cj.facade.AudioFile
+import audio4cj.encode.flacBytes
+import audio4cj.meta.Tag
+import audio4cj.pcm.AudioBuffer
+import audio4cj.pcm.wavBytes
+import std.fs.*
+import std.collection.ArrayList
+
+/* ============================================================================
+ * 缺陷修复回归测试（本轮审查发现的真实 bug，逐条锁死）
+ *
+ * 每个用例都对应一个已修复缺陷，且**能在修复前失败**：
+ *   1. 截断 WAV 静默补零        —— src/format/wav.cj nextPacket 整缓冲交付
+ *   2. 8-bit 奇数样本缺 RIFF pad —— src/pcm/wav_writer.cj 未补奇数填充
+ *   3. NaN/Inf 抛标准库异常      —— src/pcm/convert.cj 先 Int64() 后钳位
+ *   4. FLAC 96 kHz 采样率截断    —— src/encode/flac_encoder.cj 只写 16 位
+ *   5. MP3 gapless 未生效/口径错 —— src/format/mp3.cj + mp3_anchor.cj
+ *   6. Ogg-FLAC 时长恒为不可知   —— src/format/ogg_flac_source.cj granule
+ *   7. MP3 写标签丢音频          —— src/meta/file_tags.cj 旧标签长度越界
+ *   8. MP3 强度立体声越界崩溃    —— src/format/mp3_stereo.cj 切片长度
+ * ========================================================================== */
+
+private func bugfixRamp(frames: Int64, channels: Int64, sampleRate: Int64): AudioBuffer {
+    let n = frames * channels
+    let samples = Array<Float32>(n, repeat: 0.0)
+    for (i in 0..n) {
+        samples[i] = Float32(Float64(i % 64) / 128.0 - 0.25)
+    }
+    AudioBuffer(sampleRate, channels, samples)
+}
+
+private func bugfixReadAllBytes(path: String): Array<UInt8> {
+    var out = Array<UInt8>()
+    try (f = File(path, Read)) {
+        let size = f.length
+        out = Array<UInt8>(size, repeat: 0)
+        f.read(out)
+    }
+    out
+}
+
+@Test
+class BugfixRegressionTest {
+    /// 缺陷 1：data 块声明长度大于文件实际长度时，读取必须只交付**真实存在**的
+    /// 采样；修复前会把整段对齐缓冲（尾部为零）一起交付，凭空多出静音帧。
+    @TestCase
+    func truncatedWavDoesNotInventSilentFrames() {
+        let buf = bugfixRamp(1000, 2, 8000)
+        let full = wavBytes(buf, bitsPerSample: 16)
+        // 砍掉末尾 100 字节：data 只剩 4300 字节 = 1075 帧（44 字节头 + 4 字节/帧）
+        let keep = full.size - 100
+        let cut = Array<UInt8>(keep, repeat: 0)
+        for (i in 0..keep) {
+            cut[i] = full[i]
+        }
+        let path = testTmpPath("a4cj_bugfix_trunc.wav")
+        File.writeTo(path, cut)
+
+        try (f = AudioFile.open(path)) {
+            let expected = (keep - 44) / 4
+            // info() 与 readAll() 必须是同一口径（readAll() 会关闭句柄，先读 info）
+            @Expect(f.info().totalFrames, expected)
+            @Expect(f.readAll().frameCount, expected)
+        }
+    }
+
+    /// 缺陷 2：8-bit WAV 的 data 为奇数长度时必须补 1 字节 RIFF 填充，
+    /// 否则 chunk 边界错位（规范违规）。
+    @TestCase
+    func wav8BitOddSampleCountWritesPadByte() {
+        let buf = bugfixRamp(4001, 1, 8000)
+        let bytes = wavBytes(buf, bitsPerSample: 8)
+        // 44 字节头 + 4001 字节 data + 1 字节 pad
+        @Expect(bytes.size, 4046)
+        // RIFF 块长 = 文件长 - 8，且包含 pad
+        let riffSize = Int64(bytes[4]) | (Int64(bytes[5]) << 8) | (Int64(bytes[6]) << 16) |
+            (Int64(bytes[7]) << 24)
+        @Expect(riffSize, 4038)
+
+        let path = testTmpPath("a4cj_bugfix_odd8.wav")
+        File.writeTo(path, bytes)
+        try (f = AudioFile.open(path)) {
+            @Expect(f.readAll().frameCount, 4001)
+        }
+    }
+
+    /// 缺陷 3：浮点样本为 NaN / ±Inf 时应按钳位语义处理（夹到边界），
+    /// 而不是在 `Int64(x)` 处抛标准库 OverflowException。
+    @TestCase
+    func nanAndInfSamplesAreClampedNotThrown() {
+        let samples = Array<Float32>(6, repeat: 0.0)
+        samples[0] = 0.0 / 0.0 // NaN
+        samples[1] = 1.0 / 0.0 // +Inf
+        samples[2] = -1.0 / 0.0 // -Inf
+        samples[3] = 2.0
+        samples[4] = -2.0
+        samples[5] = 0.5
+        let buf = AudioBuffer(8000, 1, samples)
+
+        // WAV 16 位：NaN → 0，±Inf 与超界 → 夹到边界
+        let path = testTmpPath("a4cj_bugfix_nan.wav")
+        File.writeTo(path, wavBytes(buf, bitsPerSample: 16))
+        try (f = AudioFile.open(path)) {
+            let out = f.readAll().samples
+            @Expect(out.size, 6)
+            @Expect(out[0], 0.0)
+            @Assert(out[1] <= 1.0 && out[1] > 0.9)
+            @Assert(out[2] >= -1.0 && out[2] < -0.9)
+            @Assert(out[3] <= 1.0 && out[3] > 0.9)
+            @Assert(out[4] >= -1.0 && out[4] < -0.9)
+        }
+
+        // FLAC 编码路径同样不得抛标准库异常
+        let flac = flacBytes(buf, bitsPerSample: 16)
+        @Assert(flac.size > 42)
+    }
+
+    /// 缺陷 4：FLAC 帧头采样率只有 4 位码点，96 kHz / 88.2 kHz 必须走
+    /// code 11/1，否则会被截成 30464 Hz 这类非法值（修复前实测 96000→30464）。
+    @TestCase
+    func flacHighSampleRatesRoundTrip() {
+        let rates = [88200, 96000, 192000]
+        for (rate in rates) {
+            let buf = bugfixRamp(1200, 2, rate)
+            let bytes = flacBytes(buf, bitsPerSample: 24)
+            @Assert(bytes.size > 100)
+            let path = testTmpPath("a4cj_bugfix_flac_${rate}.flac")
+            File.writeTo(path, bytes)
+            try (f = AudioFile.open(path)) {
+                @Expect(f.info().sampleRate, rate)
+                @Expect(f.info().channels, 2)
+                @Expect(f.readAll().frameCount, 1200)
+            }
+        }
+    }
+
+    /// 缺陷 5：MP3 必须按 LAME gapless 信息裁掉编码延迟与尾部填充，
+    /// 且 info().totalFrames / seekTo() 与解码结果同一口径。
+    @TestCase
+    func mp3GaplessTrimsDelayAndPadding() {
+        if (gsSkipIfNoFixtures("mp3GaplessTrimsDelayAndPadding")) {
+            return
+        }
+        // 单声道：Xing 声明 78 × 1152 = 89856；裁掉 delay 576 + padding 1080 = 88200
+        try (f = AudioFile.open("testdata/mp3/mp3_noise_64k_mono.mp3")) {
+            @Expect(f.info().totalFrames, 88200)
+            @Expect(f.readAll().frameCount, 88200)
+        }
+        // 再开一次只验 seek（readAll 会关闭句柄）
+        try (f = AudioFile.open("testdata/mp3/mp3_noise_64k_mono.mp3")) {
+            @Expect(f.seekTo(0), 0)
+            let landed = f.seekTo(500)
+            @Assert(landed >= 470 && landed <= 530)
+        }
+        // 立体声 joint：声明 40 × 1152 = 46080；裁掉 576 + 1404 = 44100
+        try (g = AudioFile.open("testdata/mp3/mp3_cbr_128k.mp3")) {
+            @Expect(g.info().totalFrames, 44100)
+            @Expect(g.readAll().frameCount, 44100)
+        }
+    }
+
+    /// 缺陷 6：Ogg 封装的 FLAC 常在 STREAMINFO 里写 0 总样本数，
+    /// 必须用末页 granule 补出时长（修复前恒为 0 / totalFrames = -1）。
+    @TestCase
+    func oggFlacDurationComesFromLastGranule() {
+        if (gsSkipIfNoFixtures("oggFlacDurationComesFromLastGranule")) {
+            return
+        }
+        try (f = AudioFile.open("testdata/ogg/ogg_flac.oga")) {
+            let info = f.info()
+            @Assert(info.totalFrames > 0)
+            @Assert(info.durationMs > 0)
+            @Expect(f.readAll().frameCount, info.totalFrames)
+        }
+    }
+
+    /// 缺陷 7：旧 ID3v2 头声明的长度大于文件实际长度时，写标签不能把音频
+    /// 整段跳过（修复前会生成只剩新标签的 82 字节文件）。
+    @TestCase
+    func mp3WriteTagsKeepsAudioWhenOldTagSizeLies() {
+        if (gsSkipIfNoFixtures("mp3WriteTagsKeepsAudioWhenOldTagSizeLies")) {
+            return
+        }
+        let src = bugfixReadAllBytes("testdata/mp3/mp3_cbr_128k.mp3")
+        @Assert(src.size > 1000)
+        // 伪造 v2.3 头，声明 5,000,000 字节（远大于真实文件）
+        src[0] = 0x49
+        src[1] = 0x44
+        src[2] = 0x33
+        src[3] = 0x03
+        src[4] = 0x00
+        src[5] = 0x00
+        let lie: Int64 = 5_000_000
+        src[6] = UInt8((lie >> 21) & 0x7F)
+        src[7] = UInt8((lie >> 14) & 0x7F)
+        src[8] = UInt8((lie >> 7) & 0x7F)
+        src[9] = UInt8(lie & 0x7F)
+
+        let path = testTmpPath("a4cj_bugfix_bigid3.mp3")
+        File.writeTo(path, src)
+        let tag = Tag()
+        tag.title = "Bugfix"
+        AudioFile.writeTags(path, tag)
+
+        let after = bugfixReadAllBytes(path)
+        // 音频必须还在：新文件至少和原文件一样大（新标签只多不少）
+        @Assert(after.size >= src.size)
+        // 且仍能解码出音频帧
+        try (f = AudioFile.open(path)) {
+            @Assert(f.readAll().frameCount > 0)
+        }
+    }
+
+    /// 缺陷 8：帧头 mode_ext 声明了强度立体声时，解码不得因
+    /// `slice(576, left.size)` 这类越界切片抛 IndexOutOfBoundsException。
+    @TestCase
+    func mp3IntensityStereoFramesDoNotOverflow() {
+        if (gsSkipIfNoFixtures("mp3IntensityStereoFramesDoNotOverflow")) {
+            return
+        }
+        let src = bugfixReadAllBytes("testdata/mp3/mp3_cbr_128k.mp3")
+        // 逐帧把 joint stereo 的强度立体声位置 1（128 kbps/44.1 kHz 立体声帧长 417）
+        var patched: Int64 = 0
+        var i: Int64 = 0
+        while (i + 4 < src.size && patched < 40) {
+            if (src[i] == 0xFF && (src[i + 1] & 0xE0) == 0xE0 && (src[i + 1] & 0x18) != 0x08) {
+                src[i + 3] = src[i + 3] | 0x10
+                patched += 1
+                i += 417
+            } else {
+                i += 1
+            }
+        }
+        @Assert(patched > 0)
+
+        let path = testTmpPath("a4cj_bugfix_is.mp3")
+        File.writeTo(path, src)
+        var frames: Int64 = 0
+        try {
+            try (f = AudioFile.open(path)) {
+                frames = f.readAll().frameCount
+            }
+        } catch (e: Exception) {
+            // 契约：只允许库级异常；出现标准库下标/溢出异常即修复回退
+            let msg = e.toString()
+            @Assert(!msg.contains("IndexOutOfBounds") && !msg.contains("OutOfBounds"))
+            return
+        }
+        @Assert(frames > 0)
+    }
+}

@@ -39,8 +39,9 @@ class Mp3DecodeTest {
             @Expect(info.channels, 2)
             // 有损格式无源位深，恒为 32（含义是"输出为 float32"，不是 32 位整数）
             @Expect(info.bitDepth, 32)
-            // 由 Xing/Info 标签声明：40 个 MP3 帧 × 1152 样本 = 46080
-            @Expect(info.totalFrames, 46080)
+            // Xing/Info 声明 40 个 MP3 帧 × 1152 = 46080；本库按 LAME gapless 信息
+            // 裁掉编码延迟 576 与尾部填充 1404，有效帧数 44100（= 1.000 s，与 ffmpeg 一致）
+            @Expect(info.totalFrames, 44100)
 
             let fmt = f.format()
             @Expect(fmt.container, "mp3")
@@ -71,8 +72,9 @@ class Mp3DecodeTest {
         try (m = AudioFile.open("testdata/mp3/mp3_16000_mono.mp3")) {
             @Expect(m.info().sampleRate, 16000)
             @Expect(m.info().channels, 1)
-            // MPEG2 每帧 576 样本；86 帧 × 576 = 49536
-            @Expect(m.info().totalFrames, 49536)
+            // MPEG2 每帧 576 样本：Xing 声明 86 × 576 = 49536；裁掉延迟 576 与
+            // 填充 960 后有效帧数 48000（= 3.000 s）
+            @Expect(m.info().totalFrames, 48000)
         }
     }
 

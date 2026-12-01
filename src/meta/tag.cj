@@ -83,7 +83,13 @@ public class Tag {
         if (let Some(_) <- disc) {
             return false
         }
+        if (let Some(_) <- discTotal) {
+            return false
+        }
         if (let Some(_) <- comment) {
+            return false
+        }
+        if (let Some(_) <- lyrics) {
             return false
         }
         if (let Some(_) <- composer) {

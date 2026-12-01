@@ -269,7 +269,13 @@ protected class VorbisFormatReader <: FormatReader {
 
     public func info(): AudioInfo {
         let durationMs = if (_totalFrames >= 0 && _sampleRate > 0) {
-            _totalFrames * 1000 / _sampleRate
+            // 夹住乘法：_totalFrames 来自文件尾部 granule，虽然 readGranule 已
+            // 拒绝最高位，仍可能大到 *1000 溢出（抛出标准库异常）。
+            if (_totalFrames > Int64.Max / 1000) {
+                Int64.Max / _sampleRate
+            } else {
+                _totalFrames * 1000 / _sampleRate
+            }
         } else {
             0
         }
@@ -567,10 +573,17 @@ protected class VorbisFormatReader <: FormatReader {
     }
 
     /// 读 8 字节小端 granule position；全 0xFF 表示"无 packet 在此页结束"。
+    ///
+    /// granule 是未校验的文件字段：hi 最高位为 1 时 `hi * 2^32` 会溢出 Int64
+    /// （实测 hi=0x80000000 即可让 open 阶段抛标准库 OverflowException）。
+    /// 这类值不可能是合法采样位置（2^63 样本 ≈ 数百万年），按"位置未知"处理。
     private func readGranule(h: Array<UInt8>): Int64 {
         let lo = Int64(readUInt32LE(h, 6))
         let hi = Int64(readUInt32LE(h, 10))
         if (hi == 0xFFFFFFFF && lo == 0xFFFFFFFF) {
+            return -1
+        }
+        if (hi > 0x7FFFFFFF) {
             return -1
         }
         hi * 4294967296 + lo

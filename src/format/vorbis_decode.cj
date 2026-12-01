@@ -714,8 +714,12 @@ private func decodeResidue(
         return
     }
     let classbook = codebooks[residue.classbookIndex]
+    // 规范 8.6.3：type 2 的 begin/end 是在"交织后的向量"上计数，
+    // 交织长度是 ch * n（与 decodeInterleavedPartition 的 totalInterleaved 一致）。
+    // 原实现只乘 2（那是 minimp3 里 ch=2 的特例），ch>=3 时 begin/end 被提前
+    // 钳断，只解出 1/3 的残差 → 6 声道输出 SNR 约 -10 dB。
     let actualSize = if (residue.residueType == 2) {
-        n * 2
+        n * ch
     } else {
         n
     }
@@ -1108,3 +1112,4 @@ private func buildInverseDbTable(): Array<Float32> {
 private func inverseDb(y: Int64): Float32 {
     INVERSE_DB_TABLE[y & 255]
 }
+

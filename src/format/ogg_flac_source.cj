@@ -92,6 +92,9 @@ protected class OggFlacByteSource <: ByteSource {
     private var _curHtype: UInt8 = 0
     private var _curIsEos: Bool = false
 
+    /// 最近读到页面的 granule（样本位置）。-1 表示不可用（> Int64 范围）。
+    private var _curGranule: Int64 = 0
+
     protected init(path: String) {
         this._path = path
         this._src = FileByteSource(path)
@@ -188,8 +191,39 @@ protected class OggFlacByteSource <: ByteSource {
         _curSerial = -1
         _curHtype = 0
         _curIsEos = false
+        _curGranule = 0
 
         startStream()
+    }
+
+    /// 扫描整个文件，返回选定逻辑流的**总样本数**；0 表示不可知。
+    ///
+    /// 为什么需要它：ffmpeg 等常见工具写出的 Ogg/FLAC 里 STREAMINFO 的
+    /// total_samples 恒为 0，于是 durationMs=0、totalFrames=-1 —— 4 秒的
+    /// 音频被报告成 0 秒。Ogg 页头每个页面都带 granule position，末页的
+    /// granule 就是总样本数（规范 6.1）。
+    ///
+    /// 代价：一次完整的顺序读。因此**只在 total_samples 缺失时调用**，
+    /// 由内核在元数据解析后按需触发；扫描结束会 reopen 回到流起点。
+    protected func scanTotalSamples(): Int64 {
+        var total: Int64 = 0
+        try {
+            reopen()
+            while (readNextPage()) {
+                if (_curSerial == _serial && _curGranule > 0) {
+                    total = _curGranule
+                }
+            }
+        } catch (e: Exception) {
+            // 扫描失败不应让"打开文件"失败：时长拿不到就退回 0。
+            total = 0
+        }
+        try {
+            reopen()
+        } catch (e: Exception) {
+            ()
+        }
+        total
     }
 
     public func close(): Unit {
@@ -309,6 +343,17 @@ protected class OggFlacByteSource <: ByteSource {
         _curSerial = Int64(readUInt32LE(head, 14))
         _curHtype = head[5]
         _curIsEos = (_curHtype & OGG_HTYPE_EOS) != 0
+        // granule 是 8 字节小端整数：低 4 字节在偏移 6，高 4 字节在偏移 10
+        // （写反会让 44100 个样本变成 44100 × 2^32，实测 totalFrames 得到
+        // 1.89e14 这种离谱值）。
+        let granLo = Int64(readUInt32LE(head, 6))
+        let granHi = Int64(readUInt32LE(head, 10))
+        // 规范把 -1 写作全 0xFF；超出 Int64 的 hi 视为不可用。
+        _curGranule = if (granHi > 0x7FFFFFFF) {
+            -1
+        } else {
+            (granHi << 32) | granLo
+        }
         _page = body
         true
     }

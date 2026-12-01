@@ -150,10 +150,10 @@ private func l3StereoProcess(left: Array<Float64>, istPos: Array<UInt8>, sfb: Ar
                     kr = tmp
                 }
             }
-            l3IntensityStereoBand(left.slice(off, left.size), sfb[i], kl * s, kr * s)
+            l3IntensityStereoBand(left.slice(off, left.size - off), sfb[i], kl * s, kr * s)
         } else {
             if (hdrTestMsStereo(hdr)) {
-                l3MidsideStereo(left.slice(off, left.size), sfb[i])
+                l3MidsideStereo(left.slice(off, left.size - off), sfb[i])
             }
         }
         off = off + sfb[i]
@@ -174,7 +174,7 @@ protected func l3IntensityStereo(left: Array<Float64>, istPos: Array<UInt8>, grs
     var maxBand = [0, 0, 0]
     let nSfb = gr.nLongSfb + gr.nShortSfb
     // 只看右声道（切片从 576 开始）——IS 的判据是"右声道是否已被清零"。
-    l3StereoTopBand(left.slice(576, left.size), gr.sfbtab, nSfb, maxBand)
+    l3StereoTopBand(left.slice(576, left.size - 576), gr.sfbtab, nSfb, maxBand)
     // 长块只有一条频带序列，把三个槽统一为三者中的最大值（等价于"整段只有一条序列"）。
     if (gr.nLongSfb != 0) {
         let m = max(max(maxBand[0], maxBand[1]), maxBand[2])

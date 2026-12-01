@@ -63,6 +63,12 @@ protected class FlacScratch {
     private var _bufs = ArrayList<Array<Int64>>()
     private var _taken = ArrayList<Bool>()
 
+    /// 槽位上限。一帧内同时借出的槽远少于 8 个，而正常流的块大小恒定，
+    /// 所以正常文件只会用到 1~7 个槽；上限只为兜住**逐帧变块大小**的畸形流
+    /// （帧头 blockSize code 7 允许 1..65536，每帧都可能是一个新长度）：
+    /// 原实现每遇到新长度就 add 一个永久槽，2000 帧即可涨到约 960 MB。
+    private let FLAC_SCRATCH_MAX_SLOTS: Int64 = 8
+
     protected func borrow(n: Int64): Array<Int64> {
         var i: Int64 = 0
         while (i < _bufs.size) {
@@ -71,6 +77,24 @@ protected class FlacScratch {
                 return _bufs[i]
             }
             i += 1
+        }
+        if (_bufs.size >= FLAC_SCRATCH_MAX_SLOTS) {
+            // 池满：挑一个当前空闲的最小槽替换（不变量：单帧借出数 < 上限）。
+            var victim: Int64 = -1
+            var j: Int64 = 0
+            while (j < _bufs.size) {
+                if (!_taken[j] && (victim < 0 || _bufs[j].size < _bufs[victim].size)) {
+                    victim = j
+                }
+                j += 1
+            }
+            if (victim < 0) {
+                // 极端情况（所有槽都在用）：返回一次性数组，不污染池。
+                return Array<Int64>(n, repeat: 0)
+            }
+            _bufs[victim] = Array<Int64>(n, repeat: 0)
+            _taken[victim] = true
+            return _bufs[victim]
         }
         _bufs.add(Array<Int64>(n, repeat: 0))
         _taken.add(true)

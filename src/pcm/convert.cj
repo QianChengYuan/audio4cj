@@ -124,24 +124,44 @@ public func f32ToPcm(samples: Array<Float32>, bitsPerSample: Int64): Array<UInt8
     match (bitsPerSample) {
         case 8 => for (i in 0..samples.size) {
             // 8 bit WAV 为无符号，中点为 128
-            out[i] = UInt8(clampInt64(Int64(samples[i] * 128.0) + 128, 0, 255))
+            out[i] = UInt8(quantizeToInt64(Float64(samples[i]) * 128.0 + 128.0, 0.0, 255.0))
         }
         case 16 => for (i in 0..samples.size) {
-            writeInt16LE(out, i * 2, clampInt64(Int64(samples[i] * 32768.0), -32768, 32767))
+            writeInt16LE(out, i * 2, quantizeToInt64(Float64(samples[i]) * 32768.0, -32768.0, 32767.0))
         }
         case 24 => for (i in 0..samples.size) {
-            writeInt24LE(out, i * 3, clampInt64(Int64(samples[i] * 8388608.0), -8388608, 8388607))
+            writeInt24LE(out, i * 3, quantizeToInt64(Float64(samples[i]) * 8388608.0, -8388608.0, 8388607.0))
         }
         case _ => for (i in 0..samples.size) {
             writeInt32LE(
                 out,
                 i * 4,
-                clampInt64(Int64(samples[i] * 2147483648.0), -2147483648, 2147483647)
+                quantizeToInt64(Float64(samples[i]) * 2147483648.0, -2147483648.0, 2147483647.0)
             )
         }
     }
 
     out
+}
+
+/// 在**浮点域**先钳位、再转 Int64。
+///
+/// 原来写成 `clampInt64(Int64(v * scale), lo, hi)`：钳位发生在转换之后，
+/// 而 `Int64(NaN)` / `Int64(±Inf)` / `Int64(1e30)` 在仓颉里直接抛
+/// `OverflowException`（标准库异常），调用方拿不到本库的 Audio4CjException。
+/// NaN 按静音（0）处理，±Inf 与超界值按边界处理。
+private func quantizeToInt64(v: Float64, lo: Float64, hi: Float64): Int64 {
+    if (v != v) {
+        return 0
+    }
+    var x = v
+    if (x < lo) {
+        x = lo
+    }
+    if (x > hi) {
+        x = hi
+    }
+    Int64(x)
 }
 
 /// 把整数夹到 [lo, hi]。

@@ -267,9 +267,42 @@ internal struct FrameSpec {
     internal var frameIndex: Int64 = 0
 }
 
+/// 采样率 → 帧头 4 位采样率码 + 帧尾扩展（值, 位数）。
+///
+/// 规范 §8.2 表 5：0=取 STREAMINFO，1..11 为固定采样率（88.2k/176.4k/192k/8k/
+/// 16k/22.05k/24k/32k/44.1k/48k/96k），12=8 位 kHz，13=16 位 Hz，14=16 位 Hz×10。
+/// **96 kHz 属于码 11，不能用 16 位 Hz 扩展**（16 位塞不下 96000，会被截成
+/// 30464 Hz —— 这正是"96 kHz 编码后播放快 3.15 倍"的根因）。
+private func sampleRateCode(sr: Int64): (Int64, Int64, Int64) {
+    match (sr) {
+        case 88200 => (1, 0, 0)
+        case 176400 => (2, 0, 0)
+        case 192000 => (3, 0, 0)
+        case 8000 => (4, 0, 0)
+        case 16000 => (5, 0, 0)
+        case 22050 => (6, 0, 0)
+        case 24000 => (7, 0, 0)
+        case 32000 => (8, 0, 0)
+        case 44100 => (9, 0, 0)
+        case 48000 => (10, 0, 0)
+        case 96000 => (11, 0, 0)
+        case _ =>
+            if (sr % 1000 == 0 && sr / 1000 <= 255) {
+                (12, sr / 1000, 8)
+            } else if (sr <= 65535) {
+                (13, sr, 16)
+            } else if (sr % 10 == 0 && sr / 10 <= 65535) {
+                (14, sr / 10, 16)
+            } else {
+                throw Audio4CjException("flacBytes: 采样率 ${sr} Hz 无法用 FLAC 帧头编码")
+            }
+    }
+}
+
 /// 编码一帧：帧头（同步码 + 编码字段 + 帧尾扩展 + CRC-8）→ 子帧 → CRC-16
 private func encodeFrame(spec: FrameSpec): Array<Byte> {
     let hw = BitWriter()
+    let (rateCode, rateExt, rateExtBits) = sampleRateCode(spec.sampleRate)
     // 同步码 14 位 0b11111111111110：前两字节即 0xFF 0xF8
     hw.writeBits(0b11111111111110, 14)
     hw.writeBits(0, 1) // 保留位
@@ -280,7 +313,7 @@ private func encodeFrame(spec: FrameSpec): Array<Byte> {
     } else {
         hw.writeBits(7, 4) // 尾块：16 位块大小扩展在帧头末尾
     }
-    hw.writeBits(13, 4) // 采样率：16 位 Hz 扩展在帧头末尾
+    hw.writeBits(UInt64(rateCode), 4) // 采样率：见 sampleRateCode
     hw.writeBits(UInt64(spec.channels - 1), 4) // 独立声道分配
 
     // 位深码（规范 §8.2 表 4）：000=取 STREAMINFO 值，001=8，010=12，
@@ -299,7 +332,9 @@ private func encodeFrame(spec: FrameSpec): Array<Byte> {
     if (!fullBlock) {
         hw.writeBits(UInt64(spec.framesInBlock - 1), 16)
     }
-    hw.writeBits(UInt64(spec.sampleRate), 16)
+    if (rateExtBits > 0) {
+        hw.writeBits(UInt64(rateExt), Int32(rateExtBits))
+    }
     let head = hw.toBytes()
     let crc8 = crc8Of(head, 0, head.size)
 
@@ -424,6 +459,11 @@ public func flacBytes(buffer: AudioBuffer, bitsPerSample!: Int64 = 16): Array<By
     let ints = Array<Int64>(samples.size, repeat: 0)
     for (i in 0..samples.size) {
         var v = Float64(samples[i]) * scale
+        // NaN：任何比较都为假，必须先单独判掉，否则 Int64(NaN) 抛
+        // OverflowException（标准库异常，逃出本库的异常契约）。按静音处理。
+        if (v != v) {
+            v = 0.0
+        }
         if (v > posMax) {
             v = posMax
         }
