@@ -1026,35 +1026,20 @@ private func decodeInterleavedPartition(
         }
 
         let base = symbol * book.dimensions
-        if (book.sequenceP) {
-            var last: Float32 = 0.0
-            var i: Int64 = 0
-            while (i < effective) {
-                let value = book.multiplicands[base + i] + last
-                if (!doNotDecode[cInter]) {
-                    buffers[cInter][pInter] += value
-                }
-                last = value
-                cInter += 1
-                if (cInter >= ch) {
-                    cInter = 0
-                    pInter += 1
-                }
-                i += 1
+        var i: Int64 = 0
+        while (i < effective) {
+            // sequence_p 的累积已在码本解包时按 entry 维度完成（见
+            // vorbis_codebook.cj 的 _book_unquantize 语义），此处只做加法，
+            // 再累加一次会重复叠加（历史缺陷）。
+            if (!doNotDecode[cInter]) {
+                buffers[cInter][pInter] += book.multiplicands[base + i]
             }
-        } else {
-            var i: Int64 = 0
-            while (i < effective) {
-                if (!doNotDecode[cInter]) {
-                    buffers[cInter][pInter] += book.multiplicands[base + i]
-                }
-                cInter += 1
-                if (cInter >= ch) {
-                    cInter = 0
-                    pInter += 1
-                }
-                i += 1
+            cInter += 1
+            if (cInter >= ch) {
+                cInter = 0
+                pInter += 1
             }
+            i += 1
         }
         remaining -= effective
     }

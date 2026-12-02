@@ -191,6 +191,21 @@ protected class VorbisCodebook {
                     throw CorruptedFileException(
                         "Vorbis 码本展开尺寸 entries*dim=${book.entries}*${book.dimensions} 超出实现上限")
                 }
+                // sequence_p 的语义以 libvorbis 为权威（lib/sharedbook.c 的
+                // _book_unquantize）：**每个 entry 内部**按维度顺序累加，entry
+                // 之间重置 last；maptype 1 与 maptype 2 都是这个规则。公式为
+                // `val = fabs(quantlist)^delta + mindel + last`，其中 quantlist
+                // 是原始无符号量化值（天然非负，fabs 等价于恒等）。
+                // 历史实现有两个反向错误：解包阶段在全部量化值上整体累加
+                // （maptype 1 展开口径错），解码侧又叠加一次（重复累计）；
+                // 用位翻转构造的 sequence_p=1 码本与 libvorbis/ffmpeg 对照时
+                // 残差约 -12 dB 与 -0.7 dB（验证记录见 docs/api/codec.md）。
+                let quant = Array<Float32>(book.lookupValues, repeat: 0.0)
+                var q: Int64 = 0
+                while (q < book.lookupValues) {
+                    quant[q] = Float32(mults[q]) * book.deltaValue + book.minimumValue
+                    q += 1
+                }
                 book.multiplicands = Array<Float32>(book.entries * book.dimensions, repeat: 0.0)
                 var symbol: Int64 = 0
                 while (symbol < book.entries) {
@@ -199,11 +214,12 @@ protected class VorbisCodebook {
                     var k: Int64 = 0
                     while (k < book.dimensions) {
                         let off = (symbol / div) % book.lookupValues
-                        let val = Float32(mults[off]) * book.deltaValue + book.minimumValue + last
-                        book.multiplicands[symbol * book.dimensions + k] = val
+                        var val = quant[off]
                         if (book.sequenceP) {
+                            val += last
                             last = val
                         }
+                        book.multiplicands[symbol * book.dimensions + k] = val
                         if (k + 1 < book.dimensions) {
                             if (div > Int64.Max / book.lookupValues) {
                                 throw CorruptedFileException("Vorbis 码本 lookup1 进制展开溢出")
@@ -221,11 +237,16 @@ protected class VorbisCodebook {
                 var last: Float32 = 0.0
                 var k: Int64 = 0
                 while (k < book.lookupValues) {
-                    let val = Float32(mults[k]) * book.deltaValue + book.minimumValue + last
-                    book.multiplicands[k] = val
+                    // maptype 2 的 last 同样在每个 entry（每 dimensions 个值）处重置。
+                    if (k % book.dimensions == 0) {
+                        last = 0.0
+                    }
+                    var val = Float32(mults[k]) * book.deltaValue + book.minimumValue
                     if (book.sequenceP) {
+                        val += last
                         last = val
                     }
+                    book.multiplicands[k] = val
                     k += 1
                 }
             }

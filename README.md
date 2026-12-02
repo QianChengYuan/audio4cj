@@ -44,7 +44,7 @@
 
 **可解码 ≠ 可读标签**：Ogg/Opus、MP4 目前不能解码，但标签可以用 `readTags()` 读；AAC 目前既不能解码，也不能读标签。
 
-**明确不做**：Ogg/Opus、Ogg/Speex、AAC、MP4 解码；重采样；WAV / OGG / MP4 标签写入；实时流协议（RTP / RTSP / WebRTC）。完整边界见[文档总览](docs/README.md#六尚未实现)。
+**明确不做**：Ogg/Opus、Ogg/Speex、AAC、MP4 解码；**MP3 Layer I/II**（只支持 Layer III，Layer I/II 在 `open()` 入口即抛 `FormatNotSupportedException`，不做半成品解码）；重采样；WAV / OGG / MP4 标签写入；实时流协议（RTP / RTSP / WebRTC）。完整边界见[文档总览](docs/README.md#六尚未实现)。
 
 ## 快速开始
 

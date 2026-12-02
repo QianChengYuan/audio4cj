@@ -39,6 +39,7 @@ ogg/ogg_vorbis_q4_mono.ogg	ogg	vorbis
 ogg/ogg_vorbis_q8.ogg	ogg	vorbis
 ogg/ogg_vorbis_silence.ogg	ogg	vorbis
 ogg/ogg_vorbis_tagged.ogg	ogg	vorbis
+ogg/vorbis_seqp1_constructed.ogg	ogg	vorbis	# 合成件：libvorbis q5 编码后翻转 codebook 28 的 sequence_p 位并重算页 CRC，用于 sequence_p=1 回归
 ref_1khz_16000_s16_mono.wav	wav	
 ref_440hz_44100_s16_stereo.wav	wav	
 ref_silence_44100_s16_stereo.wav	wav	

@@ -318,4 +318,29 @@ class BugfixRegressionTest {
         }
         @Expect(threw, true)
     }
+
+    /// 缺陷 12：Vorbis `sequence_p=1` 的码本被"双重累加"——解包阶段累加一次，
+    /// 解码的交织残差路径（residue type 2）又加了一次，实测与 libvorbis/ffmpeg
+    /// 差 0.67 dB。语料是合成件 `testdata/ogg/vorbis_seqp1_constructed.ogg`：
+    /// 用 libvorbis q5 编码一段粉噪，再把 codebook 28 的 `sequence_p` 位翻成 1
+    /// 并重算该页 CRC（现网编码器不会产出该配置，原因见 docs/api/codec.md）。
+    /// 断言前 12 个交错样本与 libvorbis（libsndfile 1.2.2）解出的参考值一致。
+    @TestCase
+    func vorbisSequencePCodebookMatchesLibvorbis(): Unit {
+        let expected: Array<Float64> = [
+            0.060552, 0.058392, -0.013840, -0.011483,
+            0.029510, 0.028991, 0.071446, 0.069086,
+            0.071860, 0.075863, 0.000192, -0.002486
+        ]
+        try (f = AudioFile.open("testdata/ogg/vorbis_seqp1_constructed.ogg")) {
+            let all = f.readAll()
+            @Expect(all.frameCount, 88200)
+            var i: Int64 = 0
+            while (i < expected.size) {
+                let diff = Float64(all.samples[i]) - expected[i]
+                @Assert(diff < 5e-6 && diff > -5e-6)
+                i += 1
+            }
+        }
+    }
 }

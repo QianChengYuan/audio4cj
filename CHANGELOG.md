@@ -95,6 +95,11 @@ ID3v2.4 帧格式标志（数据长度指示/压缩/加密）未跳过；`hasNoS
   `multiplicands`，`decodeVector` / `decodeStep` 又各自累加一次（且两处的
   增量公式互相矛盾：一处 `+minimumValue`、一处不加），`sequence_p=1` 的
   码本会解出错误残差。现统一为「只在解包阶段累积一次」，解码侧只做加法。
+  验证：现网编码器（libvorbis、ffmpeg 原生）不产出 `sequence_p=1`（18 个素材
+  + 仓库 6 个 Vorbis 素材，命中 0），因此用**合成样本**
+  `testdata/ogg/vorbis_seqp1_constructed.ogg`（libvorbis q5 编码后翻转
+  codebook 28 的该位并重算页 CRC）与 libsndfile 1.2.2（内含 libvorbis）
+  逐样本对齐，修复前残差 0.67 dB、修复后最大差 1.49e-7（≈128.7 dB）。
 - **residue 引用无量化值码本时越界**：`lookup_type=0` 的码本只有码树、
   `multiplicands` 为空，被 residue 引用时会抛标准库 `IndexOutOfBoundsException`。
   setup 阶段补校验，改为抛 `CorruptedFileException`。
