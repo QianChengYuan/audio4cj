@@ -91,15 +91,20 @@ ID3v2.4 帧格式标志（数据长度指示/压缩/加密）未跳过；`hasNoS
 
 ### 修复（2026-12-02 第二轮：审查遗留项）
 
-- **Vorbis `sequence_p` 双重累计**：码本解包时已按规范把量化值累积进
-  `multiplicands`，`decodeVector` / `decodeStep` 又各自累加一次（且两处的
-  增量公式互相矛盾：一处 `+minimumValue`、一处不加），`sequence_p=1` 的
-  码本会解出错误残差。现统一为「只在解包阶段累积一次」，解码侧只做加法。
-  验证：现网编码器（libvorbis、ffmpeg 原生）不产出 `sequence_p=1`（18 个素材
-  + 仓库 6 个 Vorbis 素材，命中 0），因此用**合成样本**
+- **Vorbis `sequence_p` 累积两处出错**：码本解包处把整张量化值表当成一个
+  序列连续累加（maptype 1 在 entry 边界没有重置 `last`），解码侧
+  `decodeVector` / `decodeStep` / `decodeInterleavedPartition` 又各自累加
+  一次（且两处的增量公式互相矛盾：一处 `+minimumValue`、一处不加），
+  `sequence_p=1` 的码本会解出错误残差。现统一为 libvorbis
+  `_book_unquantize` 语义：解包阶段按 entry 逐维累积、entry 之间重置
+  `last`（`val = fabs(quant)*delta + min + last`），解码侧只做加法。
+  验证：现网编码器（libvorbis、ffmpeg 原生）不产出 `sequence_p=1`——18 个
+  编码素材 + 仓库 6 个 Vorbis 素材 + 3 个 Wikimedia Commons 真实文件
+  （短语音、长篇圣咏、示例音）扫描命中均为 0，因此用**合成样本**
   `testdata/ogg/vorbis_seqp1_constructed.ogg`（libvorbis q5 编码后翻转
-  codebook 28 的该位并重算页 CRC）与 libsndfile 1.2.2（内含 libvorbis）
-  逐样本对齐，修复前残差 0.67 dB、修复后最大差 1.49e-7（≈128.7 dB）。
+  codebook 28 的该位并重算页 CRC，ffmpeg 仍可解码）与 libsndfile 1.2.2
+  （内含 libvorbis）逐样本对齐，修复前残差 0.67 dB、修复后最大差
+  1.49e-7（≈128.7 dB），ffmpeg 原生解码器给出同一结论。
 - **residue 引用无量化值码本时越界**：`lookup_type=0` 的码本只有码树、
   `multiplicands` 为空，被 residue 引用时会抛标准库 `IndexOutOfBoundsException`。
   setup 阶段补校验，改为抛 `CorruptedFileException`。

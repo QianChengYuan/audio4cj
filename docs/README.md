@@ -133,7 +133,7 @@ try (f = AudioFile.open(path)) {
 | **随机输入健壮性** | 固定种子的随机字节与变异输入打到探测层、全部标签解析器与打开链路，断言「正常返回或只抛库内异常，不越界读取、不挂起」 |
 | **异常输入回归** | 针对「声明长度远超实际数据」「块链永不结束」等极端声明构造容器样本，断言「正常返回或只抛库内异常」。样本由用例现场构造、针对**本库自己的解析器**，不含任何外部样本。详见测试文件注释 |
 | **长时运行与并发** | 完整解码长素材验证帧数守恒；反复开关文件验证无句柄泄漏；多线程并行解码与串行结果逐位一致 |
-| **Vorbis `sequence_p` 专项** | 现网编码器**不产出该配置**：libvorbis（q0–q10、mono/立体声/3–6 声道、8k–48k）与 ffmpeg 原生 Vorbis 编码器各编码 18 个素材、再加仓库 6 个 Vorbis 素材，扫描 `sequence_p=1` 命中 **0**。为锁死该分支，仓库内保留**合成样本** `testdata/ogg/vorbis_seqp1_constructed.ogg`（libvorbis q5 编码后把 codebook 28 的 `sequence_p` 位翻成 1 并重算该页 CRC，ffmpeg 仍能解码，说明 setup 合法），与 **libsndfile 1.2.2（内含 libvorbis）** 解码逐样本比对：最大差 **1.49e-7**（≈128.7 dB），ffmpeg 原生解码器给出同一结论 |
+| **Vorbis `sequence_p` 专项** | 现网编码器**不产出该配置**：libvorbis（q0–q10、mono/立体声/3–6 声道、8k–48k）与 ffmpeg 原生 Vorbis 编码器各编码 18 个素材、再加仓库 6 个 Vorbis 素材与 3 个 Wikimedia Commons 真实文件（短语音 / 长篇圣咏 / 示例音），扫描 `sequence_p=1` 命中 **0**。为锁死该分支，仓库内保留**合成样本** `testdata/ogg/vorbis_seqp1_constructed.ogg`（libvorbis q5 编码后把 codebook 28 的 `sequence_p` 位翻成 1 并重算该页 CRC，ffmpeg 仍能解码，说明 setup 合法），与 **libsndfile 1.2.2（内含 libvorbis）** 解码逐样本比对：最大差 **1.49e-7**（≈128.7 dB），ffmpeg 原生解码器给出同一结论 |
 
 > **诚实标注 1**：开发文档 M5 条目中的「峰值内存恒定」目前只做到**结构性与正确性证据**
 > （分块大小恒定有界、长素材完整解码、反复开关无句柄泄漏），**未做进程 RSS 的量化测量**
