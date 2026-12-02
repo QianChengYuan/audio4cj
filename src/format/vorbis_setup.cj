@@ -453,6 +453,24 @@ private func parseResidue(br: VorbisBitReader, codebooks: Array<VorbisCodebook>)
     }
     residue.books = books.toArray()
 
+    // residue 引用的码本必须带量化值（lookup_type > 0）。lookup_type=0 的码本
+    // 只有码树、multiplicands 为空；残差解码会无条件索引 multiplicands[...]，
+    // 于是抛标准库的 IndexOutOfBoundsException（违反"只抛 Audio4CjException"契约）。
+    // 规范要求 setup 阶段就拒绝这种组合，这里补上校验。
+    var ri: Int64 = 0
+    while (ri < residue.books.size) {
+        var rk: Int64 = 0
+        while (rk < 8) {
+            let bookIndex = residue.books[ri][rk]
+            if (bookIndex >= 0 && codebooks[bookIndex].multiplicands.size == 0) {
+                throw CorruptedFileException(
+                    "Vorbis residue 引用了无量化值的码本（lookup_type=0，码本索引 ${bookIndex}）")
+            }
+            rk += 1
+        }
+        ri += 1
+    }
+
     let classbook = codebooks[residue.classbookIndex]
     residue.classwords = classbook.dimensions
     if (residue.classwords <= 0) {

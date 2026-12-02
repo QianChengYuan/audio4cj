@@ -4,6 +4,7 @@ import std.core.*
 import std.collection.*
 import std.fs.*
 import std.time.*
+import audio4cj.core.*
 
 /* ============================================================================
  * MP3 解码内核（入口）
@@ -514,28 +515,12 @@ protected func mp3DecodeFrame(dec: Mp3Dec, mp3: Array<UInt8>, mp3Bytes: Int64, p
         }
         return ok * hdrFrameSamples(dec.header)
     } else {
-        let scratch = dec.scratch
-        var sci = L12ScaleInfo()
-        l12ReadScaleInfo(hdr, bsFrame, sci)
-        var iacc: Int64 = 0
-        var igr: Int64 = 0
-        var pcmLocal = pcm
-        while (igr < 3) {
-            if (12 == (iacc + l12DequantizeGranule(scratch.grbuf.slice(iacc, scratch.grbuf.size - iacc), bsFrame, sci,
-                info.layer | 1))) {
-                iacc = 0
-                l12ApplyScf384(sci, sci.scf.slice(igr, sci.scf.size - igr), scratch.grbuf)
-                dec.qmfState = synthGranule(dec.qmfState, scratch.grbuf, 12, info.channels, pcmLocal, scratch.syn)
-
-                scratch.grbuf.fill(0.0)
-                pcmLocal = pcmLocal.slice(384 * info.channels, pcmLocal.size - 384 * info.channels)
-            }
-            if (bsFrame.pos > bsFrame.limit) {
-                mp3DecInit(dec);
-                return 0
-            }
-            igr = igr + 1
-        }
-        return hdrFrameSamples(dec.header)
+        // Layer I / II 不在支持范围：mp3.cj 打开文件时已拒绝 layer != 3，
+        // 故这里正常不可达。保留**显式拒绝**而不是半成品解码路径 —— 历史实现
+        // 里 `iacc` 从不累加、反量化又用 `12 ==` 比较（实际返回 groupSize*4），
+        // 一旦有人放宽入口校验，这条路径会静默解出全零 PCM 而不报错，
+        // 比抛异常危险得多。
+        throw FormatNotSupportedException(
+            "MP3 解码仅支持 Layer III（当前帧为 Layer ${info.layer}）")
     }
 }

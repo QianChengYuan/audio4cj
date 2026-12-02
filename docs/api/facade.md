@@ -205,7 +205,10 @@ public func readAll(maxFrames!: Int64 = 10_000_000): AudioBuffer
 
 - 达到 `maxFrames` 后**截断**（超出部分不读取），**不抛异常**；
 - `maxFrames <= 0` 时返回**空 `AudioBuffer`**；
-- 内部逐块读取后合并，因此**它不是零拷贝操作**。
+- 内部逐块读取后合并，因此**它不是零拷贝操作**；
+- 若文件声明的总长大于实际数据（**文件被截断**），抛 `CorruptedFileException`，
+  **不会**悄悄返回「少一半」的 PCM。这条对 FLAC（含 Ogg-FLAC，用末页 granule
+  判定总长）生效；WAV 的 `data` 块声明长度会先被裁剪到实际文件长度。
 
 ```cangjie
 try (f = AudioFile.open("./short.wav")) {

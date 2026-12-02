@@ -58,11 +58,31 @@ public class PcmStats {
 
 /// 电平 → dBFS，静音（≤ 0）钳为 -200（避免负无穷不可序列化）。
 private func dbfsOf(level: Float64): Float64 {
-    if (level <= 0.0) {
+    if (level <= 0.0 || level != level) {
         -200.0
     } else {
         20.0 * log10(level)
     }
+}
+
+/// 把非有限样本规整成可参与累计的值：NaN → 0，±Inf → ±1（0 dBFS）。
+///
+/// 指标按 [-1, 1] 的归一化电平定义；NaN/Inf 只可能来自损坏文件或后端 bug，
+/// 若让它们直接进入 `peak` / `sumSq` 累计，peakDbfs / rmsDbfs / lufs 会
+/// 全部变成 NaN —— 既不可序列化，也无法比较（历史缺陷：报告里的
+/// "NaN 穿透"）。超出 [-1, 1] 的**有限**值（正常浮点文件可以 >1）保持原样，
+/// 否则会掩盖真实的过载读数。
+private func measurable(v: Float64): Float64 {
+    if (v != v) {
+        return 0.0
+    }
+    if (v > Float64.Max) {
+        return 1.0
+    }
+    if (v < -Float64.Max) {
+        return -1.0
+    }
+    v
 }
 
 /// 分析一整块交错 PCM（便捷入口）。
@@ -83,7 +103,7 @@ public func analyzeSamples(samples: Array<Float32>, channels: Int64): PcmStats {
     var sumSq: Float64 = 0.0
     var i: Int64 = 0
     while (i < n) {
-        let v = Float64(samples[i])
+        let v = measurable(Float64(samples[i]))
         let a = if (v < 0.0) {
             -v
         } else {
@@ -149,7 +169,7 @@ public func peakEnvelope(buf: AudioBuffer, bins: Int64): Array<Float32> {
         while (f < f1) {
             var c: Int64 = 0
             while (c < ch) {
-                let v = Float64(src[f * ch + c])
+                let v = measurable(Float64(src[f * ch + c]))
                 let a = if (v < 0.0) {
                     -v
                 } else {

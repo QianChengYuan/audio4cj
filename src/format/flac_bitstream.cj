@@ -591,6 +591,21 @@ protected class PureFlacKernel <: FlacDecodeKernel {
         }
     }
 
+    /// 数据是否"声明了总长却提前耗尽"。
+    ///
+    /// `decodeNextFrame()` 返回 None 有两种含义：正常到达流末尾，或文件被截断
+    /// （STREAMINFO 声明了 totalSamples，或 Ogg-FLAC 末页 granule 给出了总长，
+    /// 但实际数据先读完）。按契约 None 只能表示正常结束，截断必须抛异常，
+    /// 否则 readAll()/readFrames() 会把"少了一半的文件"当作正常解码结果返回。
+    private func isTruncated(): Bool {
+        let declared = if (_info.totalSamples > 0) {
+            _info.totalSamples
+        } else {
+            _totalSamplesOverride
+        }
+        declared > 0 && _deliveredFrames < declared
+    }
+
     public func readF32Into(bytes: Array<UInt8>, frames: Int64): Int64 {
         checkOpen()
         if (frames <= 0 || bytes.size < PCM_BYTES_PER_SAMPLE) {
@@ -632,7 +647,18 @@ protected class PureFlacKernel <: FlacDecodeKernel {
         while (produced < want && !atEnd()) {
             let frame = match (decodeNextFrame()) {
                 case Some(f) => f
-                case None => break
+                case None =>
+                    // 声明了总长却先读到 EOF = 文件被截断，不能当正常结束
+                    if (isTruncated()) {
+                        let declared = if (_info.totalSamples > 0) {
+                            _info.totalSamples
+                        } else {
+                            _totalSamplesOverride
+                        }
+                        throw CorruptedFileException(
+                            "FLAC 数据提前结束：声明 ${declared} 帧，仅解出 ${_deliveredFrames} 帧")
+                    }
+                    break
             }
 
             let total = frame.blockSize * channels
@@ -723,7 +749,11 @@ protected class PureFlacKernel <: FlacDecodeKernel {
             let frameStart = _deliveredFrames
             let frame = match (decodeNextFrame()) {
                 case Some(f) => f
-                case None => return false
+                case None =>
+                    if (isTruncated()) {
+                        throw CorruptedFileException("FLAC 定位途中数据提前结束（目标帧 ${index} 超出实际数据）")
+                    }
+                    return false
             }
             let frameEnd = frameStart + frame.blockSize
             if (index < frameEnd) {

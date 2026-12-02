@@ -148,6 +148,10 @@ protected class VorbisCodebook {
             book.deltaValue = vorbisUnpackFloat32(br.getBits(32))
             book.valueBits = br.getBits(4) + 1
             book.sequenceP = br.getBits(1) != 0
+            // 注意：sequence_p 的累积**只在这里**做一次（下面两处展开循环里的
+            // `last = val`）。解码侧 decodeVector / decodeStep 不得再累加，
+            // 否则会重复叠加 —— 这是历史缺陷，两处都加了导致 sequence_p=1
+            // 的码本解出错误残差。
 
             if (book.lookupType == 1) {
                 let values = vorbisLookup1Values(book.entries, book.dimensions)
@@ -274,21 +278,14 @@ protected class VorbisCodebook {
             return true
         }
         let base = symbol * dimensions
-        if (sequenceP) {
-            var last: Float32 = 0.0
-            var i: Int64 = 0
-            while (i < n) {
-                let val = multiplicands[base + i] + last
-                output[offset + i] += val
-                last = val + minimumValue
-                i += 1
-            }
-        } else {
-            var i: Int64 = 0
-            while (i < n) {
-                output[offset + i] += multiplicands[base + i]
-                i += 1
-            }
+        // sequence_p 的"累积"已在解包阶段烤进 multiplicands（见 unpackVorbisCodebook），
+        // 这里**不能再累加**：历史实现两处都加了 last，存在 sequence_p=1 的码本时
+        // 每个分量会被累计两次（叠加成三角波而不是线性累积），而 decodeStep 与
+        // 本函数的 last 增量又不一致（一处 +minimumValue、一处不加）。
+        var i: Int64 = 0
+        while (i < n) {
+            output[offset + i] += multiplicands[base + i]
+            i += 1
         }
         true
     }
@@ -313,14 +310,12 @@ protected class VorbisCodebook {
             return true
         }
         let base = symbol * dimensions
-        var last: Float32 = 0.0
+        // 同 decodeVector：sequence_p 累积已在解包阶段完成，这里只做加法。
+        // 原实现 `val = multiplicands + last` 再 `last = val`，与解包阶段的累积
+        // 重复叠加，且最小值只加了一次，结果与任何正确实现都对不上。
         var i: Int64 = 0
         while (i < n) {
-            let val = multiplicands[base + i] + last
-            output[offset + i * step] += val
-            if (sequenceP) {
-                last = val
-            }
+            output[offset + i * step] += multiplicands[base + i]
             i += 1
         }
         true

@@ -287,6 +287,7 @@ public func analyzeSamples(samples: Array<Float32>, channels: Int64): PcmStats
 |---|---|
 | `peakDbfs` / `rmsDbfs` | dBFS 以满幅正弦（峰值 1.0）为 0 dB 参照；全零缓冲钳为 **-200.0**（避免负无穷不可序列化） |
 | `lufs` | **未加权简化**：`-0.691 + 10*log10(通道平均能量)`，按**帧数**归一（立体声与等电平单声道读数一致）。K 加权滤波（完整 ITU-R BS.1770）不在范围内 —— **广播级计量请外接专业库**，此值适合波形概览与相对比较 |
+| 非有限样本 | 统计前先规整：**NaN → 0**、**±Inf → ±1.0**（0 dBFS）。否则 `peak`/`sumSq` 累计会被污染，`peakDbfs`/`rmsDbfs`/`lufs` 全变 NaN。**有限**值不被钳位（浮点文件可以 >1.0，从而得到正的 dBFS 过载读数） |
 
 ```cangjie
 import audio4cj.pcm.*

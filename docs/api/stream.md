@@ -195,6 +195,11 @@ main() {
 - 不要用多个线程并发调用同一个流的 `next()`（游标竞态会导致数据错乱或丢帧）；
 - 需要并行处理多个文件时，**为每个文件创建独立的 `AudioFile` 与 `FrameStream`**。
 
+> 例外（状态标志）：`cancel()` / `isCancelled()` / `isEnded()` / `isClosed()` 读写的
+> 三个标志是原子类型，`AsyncFrameStream` 的消费者线程可以安全地轮询
+> `isCancelled()`。原子化只保证标志本身不撕裂，**不改变**「reader/decoder
+> 必须单线程访问」这条约束。
+
 ```cangjie
 import audio4cj.facade.AudioFile
 import std.sync.SyncCounter

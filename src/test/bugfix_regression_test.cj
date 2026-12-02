@@ -1,10 +1,13 @@
 package audio4cj.test
 
 import audio4cj.facade.AudioFile
+import audio4cj.core.ClosedResourceException
 import audio4cj.encode.flacBytes
 import audio4cj.meta.Tag
 import audio4cj.pcm.AudioBuffer
+import audio4cj.pcm.analyzeSamples
 import audio4cj.pcm.wavBytes
+import audio4cj.stream.FrameStream
 import std.fs.*
 import std.collection.ArrayList
 
@@ -249,5 +252,70 @@ class BugfixRegressionTest {
             return
         }
         @Assert(frames > 0)
+    }
+
+    /// 缺陷 9：analysis 的 NaN/Inf 穿透（第二轮遗留项）。
+    /// 修复前 peak/rms/lufs 会全变 NaN —— 不可序列化、不可比较。
+    @TestCase
+    func analysisSanitizesNonFiniteSamples(): Unit {
+        let nan = 0.0 / 0.0
+        let inf = 1.0 / 0.0
+        let samples = Array<Float32>(6, repeat: 0.0)
+        samples[0] = Float32(nan)
+        samples[1] = Float32(inf)
+        samples[2] = Float32(-inf)
+        samples[3] = 0.5
+        samples[4] = -0.25
+        samples[5] = 0.0
+        let stats = analyzeSamples(samples, 1)
+        @Expect(stats.peak, 1.0)
+        @Expect(stats.peakDbfs, 0.0)
+        @Expect(stats.rmsDbfs != stats.rmsDbfs, false)
+        @Expect(stats.lufs != stats.lufs, false)
+        @Assert(stats.rms > 0.0 && stats.rms < 1.0)
+    }
+
+    /// 缺陷 10：FrameStream 的状态标志被 AsyncFrameStream 跨线程读写（第二轮遗留项）。
+    /// 修复后标志是原子类型；本用例只锁语义：取消 → None，关闭 → 抛库级异常。
+    @TestCase
+    func frameStreamKeepsContractAfterCancelAndClose(): Unit {
+        let s = FrameStream()
+        @Expect(s.isCancelled(), false)
+        s.cancel()
+        @Expect(s.isCancelled(), true)
+        let afterCancel = s.next()
+        @Expect(afterCancel.isNone(), true)
+        var threw = false
+        try {
+            s.close()
+            s.next()
+        } catch (e: ClosedResourceException) {
+            threw = true
+        }
+        @Expect(threw, true)
+    }
+
+    /// 缺陷 11：FLAC 声明了总长却提前结束，历史实现把 None 当正常结束返回。
+    /// 修复后必须抛库级异常，而不是交出"少一半"的 PCM。
+    @TestCase
+    func truncatedFlacFailsInsteadOfReturningPartial(): Unit {
+        let buf = bugfixRamp(44100, 2, 44100)
+        let flac = flacBytes(buf, bitsPerSample: 16)
+        let dir = "target/test-tmp"
+        if (!exists(Path(dir))) {
+            Directory.create(dir)
+        }
+        let cut = dir + "/bugfix_truncated.flac"
+        let keep = flac.size * 3 / 5
+        File.writeTo(cut, flac.slice(0, keep))
+        var threw = false
+        try (f = AudioFile.open(cut)) {
+            @Expect(f.info().totalFrames, 44100)
+            f.readAll()
+        } catch (e: Exception) {
+            threw = true
+            @Assert(!e.toString().contains("IndexOutOfBounds"))
+        }
+        @Expect(threw, true)
     }
 }

@@ -89,13 +89,37 @@ Vorbis 码本 `entries * dimensions`、`lookup_values` 无上限（可致 GB 级
 ID3v2.4 帧格式标志（数据长度指示/压缩/加密）未跳过；`hasNoStandardFields`
 漏判 discTotal / lyrics；标签写入临时文件改为唯一名（避免并发写互相截断）。
 
+### 修复（2026-12-02 第二轮：审查遗留项）
+
+- **Vorbis `sequence_p` 双重累计**：码本解包时已按规范把量化值累积进
+  `multiplicands`，`decodeVector` / `decodeStep` 又各自累加一次（且两处的
+  增量公式互相矛盾：一处 `+minimumValue`、一处不加），`sequence_p=1` 的
+  码本会解出错误残差。现统一为「只在解包阶段累积一次」，解码侧只做加法。
+- **residue 引用无量化值码本时越界**：`lookup_type=0` 的码本只有码树、
+  `multiplicands` 为空，被 residue 引用时会抛标准库 `IndexOutOfBoundsException`。
+  setup 阶段补校验，改为抛 `CorruptedFileException`。
+- **FLAC 截断被当正常结束**：文件声明了 `totalSamples`（或 Ogg-FLAC 末页
+  granule 给出总长）却提前读到 EOF 时，`readF32Into` 以 `None` 结束，
+  `readAll()` 会交出「少一半」的 PCM 而不报错。现在按截断抛
+  `CorruptedFileException`（`None` 恢复为「仅表示正常结束」的契约）。
+- **`PcmStats` 指标 NaN 穿透**：样本里出现 NaN/±Inf 时 `peak` / `sumSq`
+  累计被污染，`peakDbfs` / `rmsDbfs` / `lufs` 全部变成 NaN。现在统计前把
+  NaN 规整为 0、±Inf 规整为 ±1（0 dBFS），有限值原样保留。
+- **`FrameStream` 状态标志跨线程读写**：`AsyncFrameStream` 的消费者线程会读
+  `isCancelled()`、生产者线程会在入队前读它，而三个标志原是普通 `Bool`
+  （数据竞争）。改为 `AtomicBool`；reader/decoder 仍要求单线程访问。
+- **MP3 Layer I/II 半成品解码路径**：`iacc` 从不累加、反量化又用错误返回值
+  比较，一旦入口放宽会静默解出全零 PCM。现在显式抛
+  `FormatNotSupportedException`（入口本就只接受 Layer III）。
+
 ### 测试
 
-- 新增 `src/test/bugfix_regression_test.cj`（8 个用例）：截断 WAV 不补零、
+- 新增 `src/test/bugfix_regression_test.cj`（11 个用例）：截断 WAV 不补零、
   8-bit 奇数样本补 pad、NaN/Inf 钳位、FLAC 88.2k/96k/192k 往返、MP3 gapless
   与 seek 口径、Ogg-FLAC 时长、旧 ID3v2 声明长度过大时写标签保留音频、
-  MP3 IS 帧不越界崩溃。
-- 仓库侧全量 `cjpm test`：**346 / 346** 通过，`SKIPPED = 0`（2026-12-02，SDK 1.2.0）。
+  MP3 IS 帧不越界崩溃、PcmStats 非有限样本、FrameStream 取消/关闭语义、
+  截断 FLAC 抛异常。
+- 仓库侧全量 `cjpm test`：**349 / 349** 通过，`SKIPPED = 0`（2026-12-02，SDK 1.2.0）。
 
 ## 0.3.1
 
