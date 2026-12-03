@@ -155,12 +155,12 @@ class TagWriteTest {
         @Assert(after.album.isSome() || beforeAlbum.isNone())
     }
 
-    /// 非 MP3/FLAC/Ogg/WAV 容器写入必须抛 FormatNotSupportedException，且原文件不被改动。
+    /// 非支持写入的容器（裸 ADTS AAC）必须抛 FormatNotSupportedException，且原文件不被改动。
     ///
-    /// 0.2.0 起 FLAC、0.3.4 起 Ogg/WAV 已支持写入，这里用 MP4 内的 AAC 素材。
+    /// 0.2.0 起 FLAC、0.3.4 起 Ogg/WAV/MP4 已支持写入，这里用裸 ADTS AAC 素材。
     @TestCase
     func nonMp3RejectedWithoutMutation() {
-        let path = wtWrite("a4cj_tw_reject.m4a", readWholeOf("testdata/mp4/aac_mp4_128k.m4a"))
+        let path = wtWrite("a4cj_tw_reject.aac", readWholeOf("testdata/aac/aac_adts_128k.aac"))
         let before = readWholeOf(path)
 
         let t = Tag()

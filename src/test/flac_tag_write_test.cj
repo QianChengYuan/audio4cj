@@ -166,10 +166,10 @@ class FlacTagWriteTest {
         @Expect(back.artist.getOrThrow(), "艺术家2")
     }
 
-    /// 非 MP3/FLAC/Ogg/WAV 容器仍拒绝（MP4 内的 AAC）。
+    /// 非支持写入的容器仍拒绝（裸 ADTS AAC）。
     @TestCase
     func rejectsNonMp3FlacContainers() {
-        let path = ftWrite("a4cj_ft_reject.m4a", readWholeOf("testdata/mp4/aac_mp4_128k.m4a"))
+        let path = ftWrite("a4cj_ft_reject.aac", readWholeOf("testdata/aac/aac_adts_128k.aac"))
         let before = readWholeOf(path)
 
         let t = Tag()

@@ -411,7 +411,7 @@ main() {
 public static func writeTags(path: String, tag: Tag): Unit
 ```
 
-**写入标签 —— 支持 MP3（ID3v2.3）、FLAC、Ogg Vorbis（Vorbis comment）与 WAV（LIST/INFO），属于「安全子集」。**
+**写入标签 —— 支持 MP3（ID3v2.3）、FLAC、Ogg Vorbis（Vorbis comment）、WAV（LIST/INFO）与 MP4/M4A（ilst），属于「安全子集」。**
 
 安全子集的边界（违反这些保证的场景不会发生，但也请勿预期更多能力）：
 
@@ -432,6 +432,12 @@ public static func writeTags(path: String, tag: Tag): Unit
 > `IGNR` / `ICMT` / `ITRK` / `IMUS`），新块插在 `data` 之前，其余 RIFF 块与 `data`
 > 采样逐位保留，RIFF 长度字段重算；`LIST/adtl` 等非 INFO 的 LIST 块不触碰。
 > RIFF 块声明长度越过文件末尾时直接拒绝写入（`Audio4CjException`），原文件不变。
+> 
+> **MP4/M4A（0.3.4 起）**：只重建 `moov/udta/meta/ilst`，`mdat` 采样逐位保留；新的
+> `moov` 被移到文件尾，若原 `moov` 在 `mdat` 之前，则同步修正 `stco`/`co64` 的 chunk
+> 偏移（实测 ffmpeg 解码写入前后 PCM 完全一致）。写入 `©nam`/`©ART`/`©alb`/`aART`/
+> `©day`/`©gen`/`©cmt`/`©wrt`/`©lyr`/`trkn`/`disk`/`covr`；分片 MP4（含 `moof`）与
+> 缺少 `moov` 的文件显式拒绝（`Audio4CjException`），原文件不变。
 > 
 > **旧标签长度异常**：MP3 写入前会读取旧 ID3v2 头声明的长度；若该长度超过文件实际大小
 > （文件被截断或头部损坏），按 `0` 处理，**绝不因此跳过音频数据** —— 修复前该情形会把

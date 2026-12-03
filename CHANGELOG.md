@@ -29,6 +29,12 @@
   解码两段逐样本一致（容差 1e-6）。
   顺带修复：解码内核此前在 `nextPacket()` 循环外缓存，跨流切换后新流的前几个包会用
   上一段的内核状态解码（实测首块输出 128 帧而非 576 帧、整体错位并少 896 帧）。
+- **MP4/M4A `ilst` 标签写入**：`writeTags` 新增 MP4 载体。只重建 `moov/udta/meta/ilst`，
+  `mdat` 采样逐位保留；新 `moov` 移到文件尾，若原 `moov` 在 `mdat` 前则同步修正
+  `stco`/`co64` 的 chunk 偏移。写入 `©nam`/`©ART`/`©alb`/`aART`/`©day`/`©gen`/`©cmt`/`©wrt`/
+  `trkn`/`disk`/`covr`；分片 MP4（`moof`）与缺 `moov` 显式拒绝。回归用例
+  `Mp4IlstTagWriteTest` 锁死「写读往返、mdat 逐字节不变、二次写入替换、分片拒绝」；
+  外部用 ffmpeg 验证解码写入前后 PCM 逐字节一致（stco 修正正确）。
 - **WAV `LIST/INFO` 标签写入**：`writeTags` 新增 WAV 载体。只替换 `LIST/INFO`
   （`INAM`/`IART`/`IPRD`/`ICRD`/`IGNR`/`ICMT`/`ITRK`/`IMUS`），新块插在
   `data` 之前，其余 RIFF 块与采样逐位保留，RIFF 长度字段重算；RIFF 块声明长度
@@ -138,7 +144,7 @@ ID3v2.4 帧格式标志（数据长度指示/压缩/加密）未跳过；`hasNoS
   与 seek 口径、Ogg-FLAC 时长、旧 ID3v2 声明长度过大时写标签保留音频、
   MP3 IS 帧不越界崩溃、PcmStats 非有限样本、FrameStream 取消/关闭语义、
   截断 FLAC 抛异常。
-- 仓库侧全量 `cjpm test`：**360 / 360** 通过，`SKIPPED = 0`（2026-12-03，SDK 1.2.0）。
+- 仓库侧全量 `cjpm test`：**364 / 364** 通过，`SKIPPED = 0`（2026-12-03，SDK 1.2.0）。
 
 ## 0.3.2
 
