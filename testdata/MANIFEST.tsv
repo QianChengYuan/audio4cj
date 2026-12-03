@@ -69,3 +69,8 @@ ogg/vorbis_multiplexed.ogg	ogg	vorbis	# 合成件：q4 + 并行逻辑流的 BOS/
 ogg/vorbis_missing_eos.ogg	ogg	vorbis	# 合成件：链式拼接但首段末页缺 EOS 位
 ogg/vorbis_header_only.ogg	ogg	vorbis	# 合成件：仅 3 个头部包、无音频页（退化边界）
 mp4/mp3_s16_44100_stereo.m4a	mp4	
+aiff/aiff_s16_44100_stereo.aiff	aiff		# ffmpeg 从 wav_s16_44100_stereo.wav 转码（pcm_s16be）
+aiff/aiff_s24_44100_stereo.aiff	aiff		# ffmpeg 从 wav_s24_44100_stereo.wav 转码（pcm_s24be）
+aiff/aiff_s8_44100_mono.aiff	aiff		# ffmpeg 从 wav_u8_44100_mono.wav 转码（pcm_s8）
+aiff/aifc_sowt_44100_stereo.aifc	aifc		# ffmpeg 转码（pcm_s16le → sowt）
+aiff/aifc_f32_44100_stereo.aifc	aifc		# ffmpeg 转码（pcm_f32be → fl32）

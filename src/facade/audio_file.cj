@@ -88,7 +88,7 @@ public class AudioFile <: Resource {
             // 会让使用者以为整个文件都用不了。
             throw FormatNotSupportedException(
                 "不支持的音频格式：${formatLabel(probe)}（${probe.mimeType}）。" +
-                    "当前可解码 WAV / FLAC / MP3，Ogg 封装的 FLAC / Vorbis，以及 MP4 内的 ALAC / MP3（按轨道编码判定）；" +
+                    "当前可解码 WAV / AIFF / AIFC / FLAC / MP3，Ogg 封装的 FLAC / Vorbis，以及 MP4 内的 ALAC / MP3（按轨道编码判定）；" +
                     "其余容器可能仍可用 AudioFile.readTags 读取标签。")
         }
 
@@ -105,6 +105,10 @@ public class AudioFile <: Resource {
 
         match (probe.container) {
             case "wav" => assembleWav(WavFormatReader(path), path, formatInfo)
+            case "aiff" =>
+                assembleAiff(AiffFormatReader(path), path, FormatInfo("aiff", "pcm", "aiff/pcm", "audio/aiff"))
+            case "aifc" =>
+                assembleAiff(AiffFormatReader(path), path, FormatInfo("aifc", "pcm", "aifc/pcm", "audio/aiff"))
             case "flac" => openFlac(path, formatInfo, false)
             case "mp3" => openMp3(path, formatInfo)
             case "ogg" =>
@@ -143,7 +147,7 @@ public class AudioFile <: Resource {
         if (!probe.supported && probe.container != "mp4") {
             throw FormatNotSupportedException(
                 "不支持的音频格式：${formatLabel(probe)}（${probe.mimeType}）。" +
-                    "当前可解码 WAV / FLAC / MP3、Ogg 封装的 FLAC / Vorbis，以及 MP4 内的 ALAC / MP3（按轨道编码判定）；" +
+                    "当前可解码 WAV / AIFF / AIFC / FLAC / MP3、Ogg 封装的 FLAC / Vorbis，以及 MP4 内的 ALAC / MP3（按轨道编码判定）；" +
                     "其余容器可能仍可用 AudioFile.readTags 读取标签。")
         }
 
@@ -154,6 +158,12 @@ public class AudioFile <: Resource {
                 formatInfoOf(probe))
             case "wav" => assembleWav(WavFormatReader(MemoryByteSource(bytes), "<memory:wav>"), "<memory:wav>",
                 formatInfoOf(probe))
+            case "aiff" =>
+                assembleAiff(AiffFormatReader(MemoryByteSource(bytes), "<memory:aiff>"), "<memory:aiff>",
+                    FormatInfo("aiff", "pcm", "aiff/pcm", "audio/aiff"))
+            case "aifc" =>
+                assembleAiff(AiffFormatReader(MemoryByteSource(bytes), "<memory:aifc>"), "<memory:aifc>",
+                    FormatInfo("aifc", "pcm", "aifc/pcm", "audio/aiff"))
             case "flac" => openFlac(MemoryByteSource(bytes), "<memory:flac>", formatInfoOf(probe))
             case "mp4" =>
                 // MP4 的可解性取决于轨道编码：ALAC 与 MP3 有实现，AAC/其他报编码名。
@@ -225,7 +235,7 @@ public class AudioFile <: Resource {
             source.close()
             throw FormatNotSupportedException(
                 "不支持的音频格式：${formatLabel(probe)}（${probe.mimeType}）。" +
-                    "当前可解码 WAV / FLAC / MP3，Ogg 封装的 FLAC / Vorbis，以及 MP4 内的 ALAC / MP3（按轨道编码判定）；" +
+                    "当前可解码 WAV / AIFF / AIFC / FLAC / MP3，Ogg 封装的 FLAC / Vorbis，以及 MP4 内的 ALAC / MP3（按轨道编码判定）；" +
                     "其余容器可能仍可用 AudioFile.readTags 读取标签。")
         }
 
@@ -236,6 +246,12 @@ public class AudioFile <: Resource {
                     formatInfoOf(probe))
                 case "wav" => assembleWav(WavFormatReader(ExternalByteSource(source, label), label), label,
                     formatInfoOf(probe))
+                case "aiff" =>
+                    assembleAiff(AiffFormatReader(ExternalByteSource(source, label), label), label,
+                        FormatInfo("aiff", "pcm", "aiff/pcm", "audio/aiff"))
+                case "aifc" =>
+                    assembleAiff(AiffFormatReader(ExternalByteSource(source, label), label), label,
+                        FormatInfo("aifc", "pcm", "aifc/pcm", "audio/aiff"))
                 case "flac" => openFlac(ExternalByteSource(source, label), label, formatInfoOf(probe))
                 case "ogg" =>
                     if (probe.codec == "flac") {
@@ -399,6 +415,23 @@ public class AudioFile <: Resource {
     }
 
     /// WAV 装配的共享主体（分工同 MP3）。
+    /// AIFF / AIFC 装配：读取器已把载荷规范化为「小端 + 8 位无符号」，
+    /// 因此可直接复用 WavPcmDecoder 的位深/浮点转换。
+    private static func assembleAiff(reader: AiffFormatReader, path: String, formatInfo: FormatInfo): AudioFile {
+        try {
+            let decoder = WavPcmDecoder(
+                reader.bitsPerSample(),
+                reader.channels(),
+                reader.sampleRate(),
+                reader.isFloatFormat()
+            )
+            AudioFile(path, reader, decoder, formatInfo)
+        } catch (e: Exception) {
+            reader.close()
+            throw e
+        }
+    }
+
     private static func assembleWav(reader: WavFormatReader, path: String, formatInfo: FormatInfo): AudioFile {
         // 失败保护同 flacAudioFile（装配链后半段抛异常时先关 reader）。
         try {

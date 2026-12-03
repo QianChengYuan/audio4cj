@@ -103,12 +103,14 @@ protected func detectBytes(head: Array<UInt8>): ProbeResult {
     }
 
     // ---- FORM 容器族（AIFF / AIFC）----
+    // 两者都由 format/aiff.cj 解码：AIFF 是大端整型 PCM，AIFC 还允许
+    // `sowt`（小端）/`fl32`（浮点）/`raw `（无符号 8 位）等压缩类型。
     if (matchAt(head, 0, ascii("FORM"))) {
         if (matchAt(head, 8, ascii("AIFF"))) {
-            return ProbeResult("aiff", "audio/aiff", false)
+            return ProbeResult("aiff", "audio/aiff", true)
         }
         if (matchAt(head, 8, ascii("AIFC"))) {
-            return ProbeResult("aifc", "audio/aiff", false)
+            return ProbeResult("aifc", "audio/aiff", true)
         }
         return ProbeResult("form", "application/form", false)
     }

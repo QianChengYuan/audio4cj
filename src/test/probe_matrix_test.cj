@@ -95,6 +95,10 @@ private func pmExpectSupported(container: String, codec: String): Bool {
     if (container == "wav" || container == "flac" || container == "mp3") {
         return true
     }
+    // AIFF/AIFC 自 0.3.4 起由 format/aiff.cj 解码（大端整型 + AIFC sowt/raw/fl32）。
+    if (container == "aiff" || container == "aifc") {
+        return true
+    }
     // Ogg 容器里 FLAC 与 Vorbis 编码可解码（均为本库纯仓颉实现）；
     // Opus / Speex 仍只做识别。
     if (container == "ogg") {

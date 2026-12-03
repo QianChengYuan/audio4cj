@@ -13,7 +13,7 @@
  * w.finalize()
  * ```
  *
- * �out 头在 `open` 时占位写入，`finalize` 时回填真实长度；`abort` 删除半成品。
+ * RIFF/RF64 文件头在 `open` 时占位写入，`finalize` 时回填真实长度；`abort` 删除半成品。
  * 若未声明 `rf64` 而数据超过 32 位长度上限，`write` 抛 `Audio4CjException`
  * 并提示改用 `rf64: true` —— 不静默写出损坏文件。
  */

@@ -20,7 +20,7 @@ audio4cj 解决的是仓颉生态中「音频格式各自为政」的问题：�
 > 但 **32-bit 整型 PCM 有 31 位有效数字**，转换为 f32（24 位尾数）**必有不可逆的精度损失**。
 > 该路径是有损转换，音频工程场景请勿当作无损链路使用（详见 [api/pcm.md](api/pcm.md) 的往返精度表）。
 >
-> **当前可解码格式：WAV / FLAC / MP3 / Ogg 封装的 FLAC / Ogg Vorbis，以及 MP4/M4A 封装的 ALAC 与 MP3** —— 五者**都是纯仓颉实现**
+> **当前可解码格式：WAV / AIFF / AIFC / FLAC / MP3 / Ogg 封装的 FLAC / Ogg Vorbis，以及 MP4/M4A 封装的 ALAC 与 MP3** —— 五者**都是纯仓颉实现**
 > （WAV 是未压缩容器，其「解码」本质是位深转换；FLAC 含帧解码、CRC-8/CRC-16 校验与
 > SEEKTABLE 定位；**MP3 含帧同步、Huffman 解码、反量化、IMDCT 与多相合成滤波器组**；
 > Ogg-FLAC 另含页级重组与页 CRC-32 校验；**Vorbis 含码本/Huffman、floor1、residue、
@@ -140,7 +140,7 @@ try (f = AudioFile.open(path)) {
 > ——仓颉 std 是否提供内存统计 API 尚未核实。未测项不写成已测项。
 >
 > **诚实标注 2**：测试套件**不依赖任何外部工具**（golden 基准已随仓库入库，无损互证本身不需要外部工具），
-> 因此**在源码仓库内**可完整运行（2026-12-04 实测 **406 / 406**，`SKIPPED = 0`，SDK 1.2.0；
+> 因此**在源码仓库内**可完整运行（2026-12-04 实测 **415 / 415**，`SKIPPED = 0`，SDK 1.2.0；
 > CI 另按最低支持版本 1.1.0 验证同一套用例）。
 > ⚠ 制品包交付**产品代码、公开文档、许可证，以及一组纯内存用例**：包内含 **18 个纯内存测试文件**
 > （不读 `testdata/` 语料、不写任何文件；当前清单见 `cjpm.toml` 的 `include` 白名单），
@@ -154,7 +154,7 @@ try (f = AudioFile.open(path)) {
 
 | 能力 | 现状 |
 |---|---|
-| **Ogg/Opus、Ogg/Speex 的解码** | 探测层能**精确识别到子编码**（错误信息会写明 `ogg/opus` 等），但 `supported` 为 `false`，`open()` 抛出精确的不支持异常。当前可解码 **WAV / FLAC / MP3 / Ogg 封装的 FLAC / Ogg Vorbis / MP4-M4A 封装的 ALAC 与 MP3** |
+| **Ogg/Opus、Ogg/Speex 的解码** | 探测层能**精确识别到子编码**（错误信息会写明 `ogg/opus` 等），但 `supported` 为 `false`，`open()` 抛出精确的不支持异常。当前可解码 **WAV / AIFF / AIFC / FLAC / MP3 / Ogg 封装的 FLAC / Ogg Vorbis / MP4-M4A 封装的 ALAC 与 MP3** |
 | **MP3 Layer I/II** | 只支持 **Layer III**。Layer I/II 的入口校验在 `AudioFile.open()` 即抛 `FormatNotSupportedException`，**不保留半成品解码路径**（历史上那段 `iacc` 从不累加、反量化又用错误返回值，一旦入口放宽会静默解出全零 PCM；补全要重新移植整层子带分配与合成，收益与风险不成比例） |
 | **Vorbis floor 0** | 当前只实现 floor 1（Vorbis I 主流编码器的默认选择）。遇到 floor 0 的流会抛 `FormatNotSupportedException`，不会静默输出错误音频 |
 | **AAC 解码**（ADTS 与 MP4 封装） | 识别为 `aac` / `mp4` 但不支持解码（MP4 内的 **ALAC/MP3** 已可解码，AAC 的采样表与 ADTS 裸流走 `FormatNotSupportedException`）。结论：在只接受宽许可依赖的前提下**无许可干净的候选库**（候选库的许可证均不合准入线：一个属传染性许可、一个是专有许可） |

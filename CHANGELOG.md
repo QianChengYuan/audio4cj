@@ -27,6 +27,13 @@
   MP4 内的 AAC 轨道与分片 MP4（`moof`）显式拒绝。回归用例 `AlacDecodeTest`
   锁死「信息正确、PCM 与源 WAV 逐样本一致（44100 帧全等）、样本级 seek、
   AAC 拒绝时报告 codec 名、截断采样表报损坏」。
+- **AIFF / AIFC 解码**：`AudioFile.open("*.aiff")` 现在能解 Apple 的 AIFF（大端整型 PCM）
+  与 AIFC（`sowt` 小端、`raw ` 无符号 8 位、`fl32` 32 位浮点）。`src/format/aiff.cj` 遍历
+  `FORM` 子块（`COMM`/`SSND`，含奇数长度填充），把载荷整理成「小端 + 8 位无符号」后
+  复用 `WavPcmDecoder` 的位深转换；`COMM` 声明的帧数小于实际字节数以声明为准，
+  截断文件只交付完整帧。μ-law / A-law 等压缩类型显式报编码名。回归用例 `AiffDecodeTest`
+  9 条：16/24/8 位与 `sowt`/`fl32` 解码结果与同源 WAV 逐样本一致、`openBytes` 一致、
+  样本级 seek、畸形 `FORM` 拒绝。
 - **MP4/M4A 内 MP3 轨道解码**：`.m4a`/`.mp4` 里以 `mp4a` + `esds` 包装的 MP3（ESDS
   ObjectTypeIndication 0x6B/0x69）现在按轨道编码自动选择 MP3 解码器：
   `src/format/mp4_mp3_reader.cj` 把 `stsz`/`stsc`/`stco` 采样表映射成一条连续的 MPEG
@@ -131,7 +138,7 @@
   （`enca`/`encv`）改为显式拒绝而不是当明文解。
 - 回归覆盖：`BugfixRegressionTest` 增补链式 seek、多路复用、缺 EOS、跨页 comment、
   header-only 五个用例；`AlacDecodeTest` 增补视频轨在前、`stco` 前置、QuickTime `wave`、
-  verbatim 四个用例。全量 `cjpm test` **406 / 406**。
+  verbatim 四个用例。全量 `cjpm test` **415 / 415**。
 
 ## 0.3.3
 
