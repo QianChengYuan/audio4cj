@@ -58,6 +58,14 @@
   浮点 WAV，现在写出与读回逐位一致。回归用例 `wavFloat32RoundTripsExactly` 锁死
   「fmt 标签为 3、读回逐位相同」。整型与浮点共用同一套头部校验（采样率/声道/块对齐
   越界均抛 `Audio4CjException`）。
+- **流式 FLAC 编码 `FlacStreamEncoder`**：`flacBytes` 要求整段 PCM 已在内存中，
+  长音频（整轨、录音）会顶满内存。新增的分块编码器边喂边吐：内部攒满 4096 帧就编一帧，
+  `encode` 返回当次可写出的字节，`finish` 收尾，峰值内存约为
+  `4096 × channels × 4` 字节。STREAMINFO 的总样本数默认为 0（未知），调用方已知总长时
+  可传 `totalFrames` 让播放器/ffprobe 报出正确时长；同一段 PCM 与 `flacBytes` 编出的
+  帧逐字节相同。回归用例 `FlacStreamEncoderTest` 锁死「分块与一次性编码解码结果逐位一致、
+  未知总长仍能解全、24 位可用、非法参数与状态机」。外部验证：分块编码产物交 ffmpeg 解码，
+  PCM 与源 WAV 逐字节相同。
 
 ## 0.3.3
 
@@ -149,7 +157,7 @@ ID3v2.4 帧格式标志（数据长度指示/压缩/加密）未跳过；`hasNoS
   与 seek 口径、Ogg-FLAC 时长、旧 ID3v2 声明长度过大时写标签保留音频、
   MP3 IS 帧不越界崩溃、PcmStats 非有限样本、FrameStream 取消/关闭语义、
   截断 FLAC 抛异常。
-- 仓库侧全量 `cjpm test`：**365 / 365** 通过，`SKIPPED = 0`（2026-12-03，SDK 1.2.0）。
+- 仓库侧全量 `cjpm test`：**370 / 370** 通过，`SKIPPED = 0`（2026-12-03，SDK 1.2.0）。
 
 ## 0.3.2
 

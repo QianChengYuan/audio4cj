@@ -24,7 +24,7 @@ import audio4cj.pcm.AudioBuffer
 import std.collection.ArrayList
 
 /// 定长分帧的每帧帧数
-private const FLAC_BLOCK_FRAMES: Int64 = 4096
+internal const FLAC_BLOCK_FRAMES: Int64 = 4096
 
 // ============================================================
 // 位写入器（MSB 优先，FLAC 位流序）
@@ -273,7 +273,7 @@ internal struct FrameSpec {
 /// 16k/22.05k/24k/32k/44.1k/48k/96k），12=8 位 kHz，13=16 位 Hz，14=16 位 Hz×10。
 /// **96 kHz 属于码 11，不能用 16 位 Hz 扩展**（16 位塞不下 96000，会被截成
 /// 30464 Hz —— 这正是"96 kHz 编码后播放快 3.15 倍"的根因）。
-private func sampleRateCode(sr: Int64): (Int64, Int64, Int64) {
+internal func sampleRateCode(sr: Int64): (Int64, Int64, Int64) {
     match (sr) {
         case 88200 => (1, 0, 0)
         case 176400 => (2, 0, 0)
@@ -300,7 +300,7 @@ private func sampleRateCode(sr: Int64): (Int64, Int64, Int64) {
 }
 
 /// 编码一帧：帧头（同步码 + 编码字段 + 帧尾扩展 + CRC-8）→ 子帧 → CRC-16
-private func encodeFrame(spec: FrameSpec): Array<Byte> {
+internal func encodeFrame(spec: FrameSpec): Array<Byte> {
     let hw = BitWriter()
     let (rateCode, rateExt, rateExtBits) = sampleRateCode(spec.sampleRate)
     // 同步码 14 位 0b11111111111110：前两字节即 0xFF 0xF8
@@ -363,7 +363,7 @@ private func encodeFrame(spec: FrameSpec): Array<Byte> {
 // ============================================================
 
 /// 组装文件头：fLaC 魔数 + STREAMINFO（最后一块元数据，MD5 置 0）
-private func buildStreamInfo(sampleRate: Int64, channels: Int64, frames: Int64, minBlock: Int64, maxBlock: Int64,
+internal func buildStreamInfo(sampleRate: Int64, channels: Int64, frames: Int64, minBlock: Int64, maxBlock: Int64,
     bitsPerSample: Int64): Array<Byte> {
     let head = BitWriter()
     head.writeBits(0x66, 8) // f

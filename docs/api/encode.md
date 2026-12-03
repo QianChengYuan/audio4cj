@@ -47,3 +47,53 @@ try (f = AudioFile.open("in.wav")) {
     // 24 位：flacBytes(buf, bitsPerSample: 24)
 }
 ```
+
+## FlacStreamEncoder（v0.3.4 新增）
+
+分段编码：内存占用与音频总长无关，适合把长音频（整轨、录音）边解码边落盘。
+
+`cangjie
+import audio4cj.encode.FlacStreamEncoder
+
+public class FlacStreamEncoder {
+    public init(sampleRate: Int64, channels: Int64, bitsPerSample!: Int64 = 16, totalFrames!: Int64 = 0)
+    public func encode(buffer: AudioBuffer): Array<Byte>
+    public func finish(): Array<Byte>
+    public prop framesWritten: Int64
+}
+`
+
+| 项 | 行为 |
+|---|---|
+| 输出 | ncode 返回「本次可以立刻写出的字节」（首帧带 LaC + STREAMINFO），inish 返回尾块 |
+| 分帧 | 内部攒满 4096 帧就编一帧；不足的样本留到下次，最大缓冲约 4096 × channels × 4 字节 |
+| 总样本数 | 默认未知（STREAMINFO 写 0）；若调用方已知总长，传 	otalFrames 可让 ffprobe/播放器报出正确时长 |
+| 一致性 | 同一段 PCM 用 lacBytes 与 FlacStreamEncoder 编码，帧内容逐字节相同 |
+| 状态机 | inish 后不能再 ncode（抛 Audio4CjException）；重复 inish 返回空数组 |
+| 参数校验 | 采样率/声道数与构造时不一致、位深非 16/24、声道数超出 1..8 均抛 Audio4CjException |
+
+分块的大小不必是 4096 的倍数，任意切块都会被正确拼接：
+
+`cangjie
+import audio4cj.encode.FlacStreamEncoder
+import audio4cj.facade.AudioFile
+import std.fs.*
+
+let out = ArrayList<Byte>()
+try (f = AudioFile.open("in.flac")) {
+    let enc = FlacStreamEncoder(f.info().sampleRate, f.info().channels, totalFrames: f.info().totalFrames)
+    var s = f.stream()
+    while (let Some(buf) <- s.next()) {
+        for (b in enc.encode(buf)) {
+            out.add(b)
+        }
+    }
+}
+for (b in enc.finish()) {
+    out.add(b)
+}
+File.writeTo(Path("./out.flac"), out.toArray())
+`
+
+> 与 lacBytes 的选择：短音频（一次拿得到完整 AudioBuffer）直接用 lacBytes 更简单；
+> 长音频或不希望整体驻留内存时用 FlacStreamEncoder。
