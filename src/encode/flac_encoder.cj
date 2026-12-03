@@ -155,6 +155,8 @@ internal struct FixedPlan {
     internal var order: Int64 = 0
     internal var riceK: Int64 = 0
     internal var res: Array<Int64> = Array<Int64>()
+    /// 该方案编码整条子帧所需的位数（含子帧头），用于立体声去相关的择优。
+    internal var cost: Int64 = 0
 }
 
 /// 在固定阶 0..4 中择优。
@@ -178,6 +180,7 @@ private func pickFixedPlan(samples: Array<Int64>, count: Int64, bits: Int32): Fi
             plan.order = order
             plan.riceK = k
             plan.res = res
+            plan.cost = total
         }
     }
     return plan
@@ -299,6 +302,69 @@ internal func sampleRateCode(sr: Int64): (Int64, Int64, Int64) {
     }
 }
 
+/// 子帧编码位数估计（与 encodeSubframe 的择优逻辑一致，用于立体声去相关选择）。
+///
+/// 口径：constant = 8 + bits；verbatim = 8 + count*bits；fixed = 8 + order*bits + 6 + Rice 位。
+/// 与 pickFixedPlan 里的 `total` 完全同源，避免"估出来的最优"和"真正写出的最优"不一致。
+private func subframeCost(samples: Array<Int64>, count: Int64, bits: Int32): Int64 {
+    var best = 8 + count * Int64(bits) // verbatim
+    if (isConstantBlock(samples, count)) {
+        let c = 8 + Int64(bits)
+        if (c < best) {
+            best = c
+        }
+    }
+    let plan = pickFixedPlan(samples, count, bits)
+    if (plan.cost > 0 && plan.cost < best) {
+        best = plan.cost
+    }
+    best
+}
+
+/// 立体声去相关择优：在「独立 / left-side / right-side / mid-side」中选位宽最小的方案。
+///
+/// 返回 (声道分配码, 两个子帧的样本, 两个子帧的位深)。侧声道的取值范围比原声道
+/// 多一位（见 decode 侧 subframeBits 的注释），mid 仍用原位深。
+private func chooseStereoAssignment(left: Array<Int64>, right: Array<Int64>, count: Int64,
+    bits: Int32): (Int64, Array<Array<Int64>>, Array<Int32>) {
+    let side = Array<Int64>(count, repeat: 0)
+    let mid = Array<Int64>(count, repeat: 0)
+    for (i in 0..count) {
+        mid[i] = (left[i] + right[i]) >> 1
+        side[i] = left[i] - right[i]
+    }
+
+    var bestAssign: Int64 = 1
+    var bestChans: Array<Array<Int64>> = [left, right]
+    var bestBits: Array<Int32> = [bits, bits]
+    var bestCost = subframeCost(left, count, bits) + subframeCost(right, count, bits)
+
+    // left/side：ch0 = left，ch1 = side
+    var c = subframeCost(left, count, bits) + subframeCost(side, count, bits + 1)
+    if (c < bestCost) {
+        bestCost = c
+        bestAssign = 8
+        bestChans = [left, side]
+        bestBits = [bits, bits + 1]
+    }
+    // right/side：ch0 = side，ch1 = right
+    c = subframeCost(side, count, bits + 1) + subframeCost(right, count, bits)
+    if (c < bestCost) {
+        bestCost = c
+        bestAssign = 9
+        bestChans = [side, right]
+        bestBits = [bits + 1, bits]
+    }
+    // mid/side：ch0 = mid，ch1 = side
+    c = subframeCost(mid, count, bits) + subframeCost(side, count, bits + 1)
+    if (c < bestCost) {
+        bestAssign = 10
+        bestChans = [mid, side]
+        bestBits = [bits, bits + 1]
+    }
+    (bestAssign, bestChans, bestBits)
+}
+
 /// 编码一帧：帧头（同步码 + 编码字段 + 帧尾扩展 + CRC-8）→ 子帧 → CRC-16
 internal func encodeFrame(spec: FrameSpec): Array<Byte> {
     let hw = BitWriter()
@@ -314,7 +380,21 @@ internal func encodeFrame(spec: FrameSpec): Array<Byte> {
         hw.writeBits(7, 4) // 尾块：16 位块大小扩展在帧头末尾
     }
     hw.writeBits(UInt64(rateCode), 4) // 采样率：见 sampleRateCode
-    hw.writeBits(UInt64(spec.channels - 1), 4) // 独立声道分配
+
+    // 声道分配（规范 §8.2）：≤8 声道可用「独立声道」= channels-1；立体声额外允许
+    // 8=left/side、9=right/side、10=mid/side。去相关能显著压低立体声素材的残差
+    // （相关性越强越明显），这里按「估计位宽最小」逐帧选择，解码端无需任何改动。
+    var assignment: Int64 = spec.channels - 1
+    var subChans: Array<Array<Int64>> = spec.blocks
+    var subBits: Array<Int32> = Array<Int32>(spec.channels, repeat: spec.bits)
+    if (spec.channels == 2) {
+        let (a, chans, bits) = chooseStereoAssignment(spec.blocks[0], spec.blocks[1],
+            spec.framesInBlock, spec.bits)
+        assignment = a
+        subChans = chans
+        subBits = bits
+    }
+    hw.writeBits(UInt64(assignment), 4)
 
     // 位深码（规范 §8.2 表 4）：000=取 STREAMINFO 值，001=8，010=12，
     // 011=保留，100=16，101=20，110=24，111=32。
@@ -343,8 +423,8 @@ internal func encodeFrame(spec: FrameSpec): Array<Byte> {
         bw.writeBits(UInt64(b), 8)
     }
     bw.writeBits(UInt64(crc8), 8)
-    for (ch in 0..spec.channels) {
-        encodeSubframe(bw, spec.blocks[ch], spec.framesInBlock, spec.bits)
+    for (ch in 0..subChans.size) {
+        encodeSubframe(bw, subChans[ch], spec.framesInBlock, subBits[ch])
     }
     bw.align()
     let body = bw.toBytes()

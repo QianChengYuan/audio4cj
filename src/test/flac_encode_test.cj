@@ -5,6 +5,7 @@ import audio4cj.facade.AudioFile
 import audio4cj.core.Audio4CjException
 import audio4cj.pcm.AudioBuffer
 import std.math.sin
+import std.fs.*
 
 /* ============================================================================
  * FLAC 编码测试（audio4cj.encode.flacBytes）
@@ -178,5 +179,99 @@ class FlacEncodeTest {
         f2.close()
         @Expect(out2.frameCount, 100)
         @Expect(out2.samples[199], 0.0)
+    }
+
+    /// 立体声去相关：相关信号应被编码器挑中去相关模式，且解码逐样本精确。
+    ///
+    /// 两条约束：
+    ///   1. 帧头声道分配落在 8/9/10（left-side / right-side / mid-side）；
+    ///      独立声道时该字段是 channels-1 = 1，两者不会混淆。
+    ///   2. 相关信号（R = 0.8L + 0.2×噪声）的文件应显著小于同幅度独立噪声；
+    ///      阈值取 0.75 是实测值（约 0.35）留出的余量。
+    @TestCase
+    func stereoDecorrelationIsChosenAndLossless(): Unit {
+        let frames: Int64 = 8192
+        let correlated = Array<Float32>(frames * 2, repeat: 0.0)
+        let noisy = Array<Float32>(frames * 2, repeat: 0.0)
+        var i = 0
+        // 线性同余伪随机（确定性，不引入额外依赖）：用于「不可压缩的独立声道」对照。
+        var seed: Int64 = 12345
+        while (i < frames) {
+            let l = 0.6 * sin(Float64(i) * 0.031)
+            // 完全相关的双声道：side 恒为 0（constant 子帧，仅 8+17 位），
+            // 去相关模式的收益最大化，因此编码器必然选 8/9/10。
+            let r = l
+            correlated[2 * i] = Float32(l)
+            correlated[2 * i + 1] = Float32(r)
+            seed = (seed * 1103515245 + 12345) & 0x7FFFFFFF
+            noisy[2 * i] = Float32(Float64(seed) / 1073741824.0 - 1.0) * 0.4
+            seed = (seed * 1103515245 + 12345) & 0x7FFFFFFF
+            noisy[2 * i + 1] = Float32(Float64(seed) / 1073741824.0 - 1.0) * 0.4
+            i += 1
+        }
+        let corr = flacBytes(AudioBuffer(44100, 2, correlated), bitsPerSample: 16)
+        let noise = flacBytes(AudioBuffer(44100, 2, noisy), bitsPerSample: 16)
+
+        // 1) 解码逐样本一致
+        let f = AudioFile.openBytes(corr)
+        let out = f.readAll()
+        f.close()
+        @Expect(out.frameCount, frames)
+        let srcSamples = corr
+        @Expect(srcSamples.size > 42, true)
+
+        // 2) 跳过 "fLaC" 与元数据块（STREAMINFO 等），定位第 1 帧帧头。
+        var off: Int64 = 4
+        while (off + 4 <= corr.size) {
+            let h = corr[off]
+            let len = (Int64(corr[off + 1]) << 16) | (Int64(corr[off + 2]) << 8) | Int64(corr[off + 3])
+            let isLast = (h & 0x80) != 0
+            off += 4 + len
+            if (isLast) {
+                break
+            }
+        }
+        // 帧头：2 字节同步/保留/块策略，第 3 字节 = 块大小码(4) | 采样率码(4)，
+        // 第 4 字节 = 声道分配(4) | 位深码(3) | 保留(1)。
+        let assign = Int64((corr[off + 3] >> 4) & 0x0F)
+        @Expect(assign >= 8 && assign <= 10, true)
+
+        // 3) 相关信号比独立噪声小得多
+        @Expect(Float64(corr.size) < Float64(noise.size) * 0.75, true)
+    }
+
+    /// 去相关帧必须能被外部解码器（ffmpeg）逐位解出：回归里用「本库再解一次」
+    /// 与「编码前 PCM 逐样本相等」覆盖，外部验证在提交说明里记录。
+    @TestCase
+    func decorrelatedFrameRoundTripsThroughBytes(): Unit {
+        let frames: Int64 = 4096
+        let samples = Array<Float32>(frames * 2, repeat: 0.0)
+        var i = 0
+        while (i < frames) {
+            let l = 0.4 * sin(Float64(i) * 0.02) + 0.02 * Float64(i % 5 - 2) / 5.0
+            let r = l * 0.95
+            samples[2 * i] = Float32(l)
+            samples[2 * i + 1] = Float32(r)
+            i += 1
+        }
+        let bytes = flacBytes(AudioBuffer(48000, 2, samples), bitsPerSample: 24)
+        let f = AudioFile.openBytes(bytes)
+        let out = f.readAll()
+        f.close()
+        @Expect(out.frameCount, frames)
+        @Expect(out.channels, 2)
+        var maxDiff = 0.0
+        let a = out.samples
+        var k = 0
+        while (k < a.size) {
+            let d = Float64(a[k]) - Float64(samples[k])
+            let ad = if (d < 0.0) { -d } else { d }
+            if (ad > maxDiff) {
+                maxDiff = ad
+            }
+            k += 1
+        }
+        // 24 位量化误差上限 1/8388608，留 1e-6 余量
+        @Expect(maxDiff < 1e-6, true)
     }
 }

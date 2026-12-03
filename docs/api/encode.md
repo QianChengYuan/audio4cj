@@ -24,13 +24,15 @@ public func flacBytes(buffer: AudioBuffer, bitsPerSample!: Int64 = 16): Array<By
 |---|---|
 | 分帧 | 定长 4096 帧，尾帧允许更短（STREAMINFO 的 min/max 块大小按实际值声明） |
 | 子帧类型 | 每声道块自动择优：constant / verbatim / fixed 预测阶 0..4 |
+| 立体声去相关 | 逐帧在「独立声道 / left-side(8) / right-side(9) / mid-side(10)」中选估计位宽最小者（侧声道多 1 位）；解码侧无需任何改动 |
 | 残差 | 单分区（分区阶 0）Rice 编码，k 参数按最小位长遍历 0..14 |
 | CRC | 帧头 CRC-8 / 帧 CRC-16，与解码侧同源（format 包 `crc8Of` / `crc16Of`） |
 | MD5 | STREAMINFO 内置 0（规范允许，表示未计算） |
 
 ### 已知边界
 
-- 压缩率低于 libFLAC（无立体声 left/side/right 联合编码、搜索阶有限）
+- 压缩率略低于 libFLAC（只用 fixed 预测（阶 0..4），没有 LPC；立体声联合编码
+  只做逐帧去相关选择，不做 libFLAC 的「每帧再比一次 verbatim/constant 的全局最优」之外的搜索）
 - 非 16/24 位深不支持（8/20/32 位抛 `Audio4CjException`）
 - 非实时：逐位写入有优化空间
 - 不做重采样：采样率直接透传

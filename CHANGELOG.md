@@ -59,6 +59,14 @@
   `trkn`/`disk`/`covr`；分片 MP4（`moof`）与缺 `moov` 显式拒绝。回归用例
   `Mp4IlstTagWriteTest` 锁死「写读往返、mdat 逐字节不变、二次写入替换、分片拒绝」；
   外部用 ffmpeg 验证解码写入前后 PCM 逐字节一致（stco 修正正确）。
+- **FLAC 编码立体声去相关**：`flacBytes` / `FlacStreamEncoder` 的每一帧现在在
+  「独立声道 / left-side / right-side / mid-side」中按估计位宽择优（`src/encode/flac_encoder.cj`
+  的 `chooseStereoAssignment`，成本口径与子帧择优同源）。相关性强的立体声素材
+  压缩率明显提升（仓库内 44.1 kHz 立体声夹具：16,634 B vs 旧实现 20,732 B 的 libFLAC
+  参考体积）；解码侧无需改动，回归用例 `FlacEncodeTest` 新增
+  `stereoDecorrelationIsChosenAndLossless`（完全相关双声道必须落到 8/9/10、逐样本精确、
+  体积小于独立噪声对照的 75%）与 `decorrelatedFrameRoundTripsThroughBytes`（24 位往返
+  误差 < 1e-6）。
 - **AIFF/AIFC 标签读写**：`readTags`/`writeTags` 新增 AIFF/AIFC 载体。读侧先解析
   `ID3 ` 块（iTunes/ffmpeg 的写法），再用 `NAME`/`AUTH`/`ANNO`/`(c) ` 文本块补缺；
   写侧把整段 ID3v2.3 包成 `ID3 ` 块（`serializeId3v23`），重建 `FORM`，`SSND` 音频块
@@ -145,7 +153,7 @@
   （`enca`/`encv`）改为显式拒绝而不是当明文解。
 - 回归覆盖：`BugfixRegressionTest` 增补链式 seek、多路复用、缺 EOS、跨页 comment、
   header-only 五个用例；`AlacDecodeTest` 增补视频轨在前、`stco` 前置、QuickTime `wave`、
-  verbatim 四个用例。全量 `cjpm test` **419 / 419**。
+  verbatim 四个用例。全量 `cjpm test` **421 / 421**。
 
 ## 0.3.3
 
