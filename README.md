@@ -33,7 +33,7 @@
 
 | 能力 | 当前支持 | 入口 |
 |---|---|---|
-| **解码** | WAV（整型 8/16/24/32 位 + **32 位浮点**）、FLAC、Ogg 封装的 FLAC、MP3（Layer III）、Ogg Vorbis | `AudioFile.open` / `openBytes` |
+| **解码** | WAV（整型 8/16/24/32 位 + **32 位浮点**）、FLAC、Ogg 封装的 FLAC、MP3（Layer III）、Ogg Vorbis（含**链式多逻辑流**：采样率/声道一致的多段文件按顺序续解） | `AudioFile.open` / `openBytes` |
 | **标签读取** | MP3（ID3v1/v2.2/2.3/2.4 + APEv2 尾标签）、FLAC（Vorbis comment + `PICTURE`）、WAV（`LIST/INFO`）、OGG（Vorbis / Opus / FLAC-in-Ogg）、MP4（`ilst`） | `metadata()` / `readTags()` |
 | **标签写入**（0.2.0） | MP3（ID3v2.3）、原生 FLAC（Vorbis comment）；只写标准字段、音频数据逐位保留、原子落盘 | `writeTags()` |
 | **容器探测** | 十余种容器；Ogg 精确识别到子编码（vorbis / opus / flac / speex） | `format()` |

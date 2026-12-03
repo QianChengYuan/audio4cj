@@ -23,6 +23,11 @@ import std.collection.ArrayList
  *   6. Ogg-FLAC 时长恒为不可知   —— src/format/ogg_flac_source.cj granule
  *   7. MP3 写标签丢音频          —— src/meta/file_tags.cj 旧标签长度越界
  *   8. MP3 强度立体声越界崩溃    —— src/format/mp3_stereo.cj 切片长度
+ *   9. 分析接口被非有限样本污染  —— src/pcm/analysis.cj 未过滤 NaN/Inf
+ *  10. 流取消/关闭标志非原子     —— src/stream/frame_stream.cj 跨线程读写
+ *  11. 截断 FLAC 静默当正常结束  —— src/format/flac_bitstream.cj None 契约
+ *  12. Vorbis sequence_p 双重累加 —— codebook 解包 + 交织残差路径各加一次
+ *  13. 链式 Ogg 只解第一条流     —— src/format/vorbis.cj 整页跳过其他 serial
  * ========================================================================== */
 
 private func bugfixRamp(frames: Int64, channels: Int64, sampleRate: Int64): AudioBuffer {
@@ -342,5 +347,41 @@ class BugfixRegressionTest {
                 i += 1
             }
         }
+    }
+
+    /// 缺陷 13：链式 Ogg（多条逻辑流首尾拼接）此前只解第一条流——后续逻辑流
+    /// 的页面被当作"其他 serial"整页跳过，表现为静默丢后半段（拼接的 2 s 文件
+    /// 只出 1 s）。现在 EOS 后继续找下一条 BOS 并重建解码内核，总帧数取各段
+    /// 末 granule 之和。语料 `testdata/ogg/vorbis_chained.ogg` 由 q4 与 q8 两个
+    /// 1 秒立体声片段直接字节拼接；断言总帧数为两段之和、readAll 帧数等于
+    /// totalFrames、前后两半 PCM 分别等于两段单独解码结果。
+    @TestCase
+    func chainedOggDecodesAllLogicalStreams(): Unit {
+        let first = AudioFile.open("testdata/ogg/ogg_vorbis_q4.ogg")
+        let firstFrames = first.info().totalFrames
+        let firstPcm = first.readAll()
+        let second = AudioFile.open("testdata/ogg/ogg_vorbis_q8.ogg")
+        let secondFrames = second.info().totalFrames
+        let secondPcm = second.readAll()
+
+        let chained = AudioFile.open("testdata/ogg/vorbis_chained.ogg")
+        let info = chained.info()
+        @Expect(info.totalFrames, firstFrames + secondFrames)
+        let all = chained.readAll()
+        @Expect(all.frameCount, info.totalFrames)
+
+        var i: Int64 = 0
+        while (i < firstPcm.samples.size) {
+            let diff = Float64(all.samples[i]) - Float64(firstPcm.samples[i])
+            @Assert(diff < 1e-6 && diff > -1e-6)
+            i += 1
+        }
+        i = 0
+        while (i < secondPcm.samples.size) {
+            let diff = Float64(all.samples[firstPcm.samples.size + i]) - Float64(secondPcm.samples[i])
+            @Assert(diff < 1e-6 && diff > -1e-6)
+            i += 1
+        }
+        @Expect(all.samples.size, firstPcm.samples.size + secondPcm.samples.size)
     }
 }

@@ -56,3 +56,4 @@ wav/wav_s24_44100_stereo.wav	wav
 wav/wav_s32_44100_mono.wav	wav	
 wav/wav_s32_44100_stereo.wav	wav	
 wav/wav_u8_44100_mono.wav	wav	
+ogg/vorbis_chained.ogg	ogg	vorbis

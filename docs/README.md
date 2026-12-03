@@ -161,6 +161,7 @@ try (f = AudioFile.open(path)) {
 | **重采样** | 无。库只统一位深与声道布局，不改变采样率 |
 | **Speex 的注释头** | 未覆盖。Speex 的注释机制与 Vorbis comment 的两种 magic（`\x03vorbis` / `OpusTags`）都不同，`readTags` 对其返回**空 `Tag`**（不报错） |
 | **MP4 的 `moov` 位于文件中部** | 未覆盖。标签读取覆盖 `moov` 在**文件头**（faststart）与**文件尾**（主流封装工具的默认行为）两种布局；理论上 `moov` 只会在这两端，但若遇到中间布局的文件则读不到标签 |
+| **链式 Ogg 的参数一致性** | 一条 Ogg 物理文件里首尾拼接多条逻辑流时，本库按顺序续解；但**只续接采样率与声道数完全一致**的段，参数不同抛 `FormatNotSupportedException`（不同格式拼在一起本就无法落在同一时间轴上）。链式流的 `totalFrames` 是各段 granule 之和 |
 | **独立 APE / WavPack 容器的标签** | 未排期。`readTags` 对这些容器抛 `FormatNotSupportedException`。**注意**：MP3 文件尾的 APEv2 标签已支持读取（作为 ID3v2 / ID3v1 的补充），这里指的是独立的 APE 容器 |
 | **实时流传输（RTP / RTSP / WebRTC 等）** | 无任何规划，整个实时协议栈均缺失 |
 
