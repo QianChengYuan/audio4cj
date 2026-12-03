@@ -1,5 +1,6 @@
 package audio4cj.format
 
+import audio4cj.core.ClosedResourceException
 import audio4cj.core.CorruptedFileException
 import std.fs.*
 import std.io.* // SeekPosition 定义于 std.io（Seekable 接口所在包）
@@ -231,5 +232,113 @@ protected class MemoryByteSource <: SeekableByteSource {
 
     public func close(): Unit {
         // 内存源无系统资源；保持幂等空操作以对齐接口契约
+    }
+}
+/// 调用方提供音频数据来源的公开扩展点（0.3.4）。
+///
+/// 【为什么需要它】`open(path)` 与 `openBytes` 覆盖了"磁盘文件"和"整段内存"，
+/// 但网络流、数据库大字段、自定义容器、加密文件等场景既不想整体读进内存，
+/// 也不希望先落盘。实现本接口即可把任意字节来源接到解码器上。
+///
+/// 【接口放在 format 包，而不是 facade】适配器必须实现本包内的
+/// `SeekableByteSource`；把接口放在同一包内可以避免 format 反过来依赖 facade。
+///
+/// 【调用约定（务必照做，否则会出现静默错位而不是报错）】
+///   - `read` 只允许返回 `<= count` 的字节数，返回 0 表示**正常结束**；
+///   - `length()` 必须返回准确的总字节数（探测、seek 越界判断、FLAC 定位都依赖它）；
+///   - `seek` 的 whence：0 = 起点、1 = 当前位置、2 = 末尾，返回定位后的绝对位置；
+///   - 必须支持**任意位置**定位（读取器会回跳：WAV 的 INFO 块、MP3 的 audioStart、
+///     FLAC 的 seektable 定位、以及 seekTo 的重开）；
+///   - `close` 必须幂等；`AudioFile` 关闭或 `readAll()` 读完后会调用它。
+public interface AudioSource {
+    /// 读取至多 `count` 字节到 `buffer[offset .. offset+count]`；返回实际字节数，0 = 流结束。
+    func read(buffer: Array<UInt8>, offset: Int64, count: Int64): Int64
+
+    /// 定位并返回新位置。`whence`：0 = 起点，1 = 当前位置，2 = 末尾。
+    func seek(offset: Int64, whence: Int64): Int64
+
+    /// 当前绝对位置（从流起点算）。
+    func position(): Int64
+
+    /// 流的总字节数。
+    func length(): Int64
+
+    /// 释放底层资源（幂等）。
+    func close(): Unit
+}
+
+/// 把公开的 `AudioSource` 适配成内部 `SeekableByteSource`。
+///
+/// 异常口径：一旦关闭，任何操作都抛 `ClosedResourceException`（与其它读取器
+/// 一致）；越界定位抛 `CorruptedFileException`（与 FileByteSource 一致）。
+protected class ExternalByteSource <: SeekableByteSource {
+    private let _source: AudioSource
+    private let _label: String
+    private var _closed: Bool = false
+
+    protected init(source: AudioSource, label: String) {
+        this._source = source
+        this._label = label
+    }
+
+    public func readExact(n: Int64): Array<UInt8> {
+        ensureOpen()
+        readExactFrom(this, n, _label)
+    }
+
+    public func skip(n: Int64): Unit {
+        ensureOpen()
+        seekTo(pos() + n)
+    }
+
+    public func readSome(buf: Array<UInt8>): Int64 {
+        ensureOpen()
+        if (buf.size == 0) {
+            return 0
+        }
+        let r = _source.read(buf, 0, buf.size)
+        if (r < 0 || r > buf.size) {
+            throw CorruptedFileException("${_label}：自定义 AudioSource.read 返回了非法字节数 ${r}")
+        }
+        r
+    }
+
+    public func reopen(): Unit {
+        ensureOpen()
+        seekTo(0)
+    }
+
+    public func seekTo(offset: Int64): Unit {
+        ensureOpen()
+        let total = _source.length()
+        if (offset < 0 || offset > total) {
+            throw CorruptedFileException("seek 越界（${offset}，流长 ${total}）：${_label}")
+        }
+        _source.seek(offset, 0)
+    }
+
+    public func pos(): Int64 {
+        ensureOpen()
+        _source.position()
+    }
+
+    public func length(): Int64 {
+        if (_closed) {
+            throw ClosedResourceException("对已关闭的音频数据源执行操作：${_label}")
+        }
+        _source.length()
+    }
+
+    public func close(): Unit {
+        if (!_closed) {
+            _closed = true
+            _source.close()
+        }
+    }
+
+    private func ensureOpen(): Unit {
+        if (_closed) {
+            throw ClosedResourceException("对已关闭的音频数据源执行操作：${_label}")
+        }
     }
 }

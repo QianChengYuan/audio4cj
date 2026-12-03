@@ -165,6 +165,74 @@ public class AudioFile <: Resource {
         }
     }
 
+    /// 从自定义数据源打开音频（0.3.4）。
+    ///
+    /// 【典型用法】网络流、数据库大字段、加密文件、自定义容器：实现
+    /// `audio4cj.format.AudioSource` 后交给本函数，既**不需要整体读进内存**，
+    /// 也不需要先落盘。
+    ///
+    /// 【所有权】成功后由 `AudioFile` 接管该源（`close()` 或 `readAll()` 读完
+    /// 会调用 `source.close()`）；**打开失败时本函数会先关闭源再抛出**。
+    ///
+    /// 【来源标识】异常信息里的来源名固定为 `<source>`（与 `openBytes` 的
+    /// `<memory>` 同口径），便于识别"不是磁盘文件"。
+    public static func openSource(source: AudioSource): AudioFile {
+        let totalLen = source.length()
+        source.seek(0, 0)
+        let headLen = if (totalLen < PROBE_HEAD_SIZE) {
+            totalLen
+        } else {
+            PROBE_HEAD_SIZE
+        }
+        let head = Array<UInt8>(headLen, repeat: 0)
+        var got: Int64 = 0
+        while (got < headLen) {
+            let r = source.read(head, got, headLen - got)
+            if (r <= 0) {
+                break
+            }
+            got += r
+        }
+        let probe = detectBytes(head[0..got])
+        if (!probe.supported) {
+            source.close()
+            throw FormatNotSupportedException(
+                "不支持的音频格式：${formatLabel(probe)}（${probe.mimeType}）。" +
+                    "当前可解码 WAV / FLAC / MP3，以及 Ogg 封装的 FLAC / Vorbis；" +
+                    "其余容器可能仍可用 AudioFile.readTags 读取标签。")
+        }
+
+        let label = "<source>"
+        try {
+            match (probe.container) {
+                case "mp3" => assembleMp3(Mp3FormatReader(ExternalByteSource(source, label), label), label,
+                    formatInfoOf(probe))
+                case "wav" => assembleWav(WavFormatReader(ExternalByteSource(source, label), label), label,
+                    formatInfoOf(probe))
+                case "flac" => openFlac(ExternalByteSource(source, label), label, formatInfoOf(probe))
+                case "ogg" =>
+                    if (probe.codec == "flac") {
+                        openFlac(OggFlacByteSource(ExternalByteSource(source, label), label), label,
+                            formatInfoOf(probe))
+                    } else if (probe.codec == "vorbis") {
+                        assembleVorbis(VorbisFormatReader(ExternalByteSource(source, label), label), label,
+                            formatInfoOf(probe))
+                    } else {
+                        throw FormatNotSupportedException("Ogg 容器内的 ${probe.codec} 编码尚无解码实现（${label}）")
+                    }
+                case _ => throw FormatNotSupportedException("容器 ${formatLabel(probe)} 尚无对应实现（${label}）")
+            }
+        } catch (e: Exception) {
+            // 装配失败时 reader 可能还没接管源：由本函数兜底关闭，避免泄漏。
+            try {
+                source.close()
+            } catch (e2: Exception) {
+                ()
+            }
+            throw e
+        }
+    }
+
     /// 以 FLAC 读取器 + 解码器装配 `AudioFile`。
     ///
     /// 原生 FLAC 与 **Ogg 封装的 FLAC 共用这一条装配路径**，内核也是同一个

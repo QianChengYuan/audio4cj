@@ -3,6 +3,8 @@ package audio4cj.test
 import audio4cj.facade.AudioFile
 import audio4cj.core.ClosedResourceException
 import audio4cj.encode.flacBytes
+import audio4cj.format.AudioSource
+import audio4cj.core.FormatNotSupportedException
 import audio4cj.meta.Tag
 import audio4cj.pcm.AudioBuffer
 import audio4cj.pcm.analyzeSamples
@@ -383,5 +385,110 @@ class BugfixRegressionTest {
             i += 1
         }
         @Expect(all.samples.size, firstPcm.samples.size + secondPcm.samples.size)
+    }
+    /// 缺陷 14：库只提供 open(path) 与 openBytes——网络流、加密文件、数据库大字段
+    /// 等来源要么先落盘、要么整体读进内存。0.3.4 增加公开的 `AudioSource`
+    /// 扩展点后，自定义来源必须与 openBytes 走同一条解码路径（逐样本一致），
+    /// 且成功/失败都要把源关闭（否则网络连接会泄漏）。
+    @TestCase
+    func customAudioSourceMatchesOpenBytes(): Unit {
+        let bytes = bugfixReadAllBytes("testdata/wav/wav_s16_44100_stereo.wav")
+        let expected = AudioFile.openBytes(bytes).readAll()
+
+        let source = BugfixMemSource(bytes)
+        let actual = AudioFile.openSource(source).readAll()
+        @Expect(actual.frameCount, expected.frameCount)
+        @Expect(actual.channels, expected.channels)
+        @Expect(actual.sampleRate, expected.sampleRate)
+        var maxDiff = 0.0
+        for (i in 0..expected.samples.size) {
+            let d = Float64(actual.samples[i]) - Float64(expected.samples[i])
+            let ad = if (d < 0.0) {
+                -d
+            } else {
+                d
+            }
+            if (ad > maxDiff) {
+                maxDiff = ad
+            }
+        }
+        @Expect(maxDiff < 1e-9)
+        // readAll() 读完后 AudioFile 会关闭源：自定义源必须收到 close。
+        @Expect(source.isClosed())
+
+        // 失败路径也要关闭源，否则自定义源（网络连接等）会泄漏。
+        let bad = BugfixMemSource([0x00u8, 0x01u8, 0x02u8, 0x03u8])
+        try {
+            AudioFile.openSource(bad)
+            @Fail("不支持的字节流应抛 FormatNotSupportedException")
+        } catch (e: FormatNotSupportedException) {
+            ()
+        }
+        @Expect(bad.isClosed())
+    }
+}
+
+/// 回归用内存数据源：实现公开的 `AudioSource`，验证 openSource 与 openBytes
+/// 走同一解码路径，且成功/失败时都能正确地关闭调用方资源。
+class BugfixMemSource <: AudioSource {
+    private let _data: Array<UInt8>
+    private var _pos: Int64 = 0
+    private var _closed: Bool = false
+
+    init(data: Array<UInt8>) {
+        _data = data
+    }
+
+    public func read(buffer: Array<UInt8>, offset: Int64, count: Int64): Int64 {
+        if (_closed || _pos >= _data.size || count <= 0) {
+            return 0
+        }
+        let avail = _data.size - _pos
+        let take = if (count < avail) {
+            count
+        } else {
+            avail
+        }
+        var i: Int64 = 0
+        while (i < take) {
+            buffer[offset + i] = _data[_pos + i]
+            i += 1
+        }
+        _pos += take
+        take
+    }
+
+    public func seek(offset: Int64, whence: Int64): Int64 {
+        let base = match (whence) {
+            case 0 => 0
+            case 1 => _pos
+            case 2 => _data.size
+            case _ => 0
+        }
+        let target = base + offset
+        _pos = if (target < 0) {
+            0
+        } else if (target > _data.size) {
+            _data.size
+        } else {
+            target
+        }
+        _pos
+    }
+
+    public func position(): Int64 {
+        _pos
+    }
+
+    public func length(): Int64 {
+        _data.size
+    }
+
+    public func close(): Unit {
+        _closed = true
+    }
+
+    public func isClosed(): Bool {
+        _closed
     }
 }

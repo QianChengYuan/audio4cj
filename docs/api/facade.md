@@ -135,6 +135,51 @@ try (f = AudioFile.openBytes(bytes)) {
 }
 ```
 
+### 3.2.1 `openSource`（静态，v0.3.4 新增）
+
+```cangjie
+public static func openSource(source: AudioSource): AudioFile
+```
+
+从**自定义数据源**打开音频，语义与 [`openBytes`](#32-openbytes静态v016-新增v020-起全容器免落盘直通) 一致
+（探测 → 绑定后端、逐样本一致），区别只在字节来源 —— 不需要先落盘，也不需要把整段音频读进内存。
+
+```cangjie
+public interface AudioSource {
+    func read(buffer: Array<UInt8>, offset: Int64, count: Int64): Int64
+    func seek(offset: Int64, whence: Int64): Int64
+    func position(): Int64
+    func length(): Int64
+    func close(): Unit
+}
+```
+
+实现约束（违反会得到 `CorruptedFileException` 或行为未定义）：
+
+- `read` 把最多 `count` 字节写进 `buffer[offset..]`，返回实际字节数，**0 表示流结束**；
+  返回负数或超过 `count` 一律视为损坏源；
+- `seek` 必须支持任意定位（`whence`：0 = 起点、1 = 当前位置、2 = 末尾），
+  因为读取器会回跳：WAV 的 `INFO` 块、MP3 的 `audioStart`、FLAC 的 seektable、
+  以及 `seekTo()` 触发的重开；
+- `length` 返回总字节数，`position` 返回当前偏移；关闭后调用 `pos/length` 抛
+  `ClosedResourceException`；
+- `close` 必须幂等；`AudioFile` 在 `close()`、`readAll()`/`readFrames()` 读完、
+  以及**打开失败**时都会调用它 —— 网络连接等资源可以放心挂在 `close` 上。
+
+```cangjie
+let source = MyHttpRangeSource(url)     // 你的实现：Range 请求 + 缓存
+try (f = AudioFile.openSource(source)) {
+    println(f.info().durationMs)
+}
+```
+
+- 异常：`FormatNotSupportedException`（探测失败，**且已先关闭 `source`**）、
+  `CorruptedFileException`、`ClosedResourceException`（源已关闭）；
+- 路径标识：`path` 返回 `<source>`，只用于错误信息与日志；
+- 与 `openBytes` 的取舍：`openBytes` 面向"已经有完整字节"的场景（持有不拷贝），
+  `openSource` 面向"能定位读取、但不想/不能整体载入"的场景；大文件用后者，
+  内存占用只与解码窗口有关。
+
 ### 3.3 `path`
 
 ```cangjie
