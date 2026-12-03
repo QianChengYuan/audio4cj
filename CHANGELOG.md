@@ -29,6 +29,11 @@
   解码两段逐样本一致（容差 1e-6）。
   顺带修复：解码内核此前在 `nextPacket()` 循环外缓存，跨流切换后新流的前几个包会用
   上一段的内核状态解码（实测首块输出 128 帧而非 576 帧、整体错位并少 896 帧）。
+- **Ogg Vorbis 标签写入**：`writeTags` 新增 Ogg Vorbis 载体（与 MP3 / FLAC 同一份
+  `serializeVorbisComment`）。写入只重写 id / comment / setup 三个头部包所在的页，
+  其后音频页逐位保留；头部页数变化时才改写 `page_sequence` 并重算 CRC，且只改第一条
+  逻辑流的序号空间。回归用例 `OggVorbisTagWriteTest` 锁死「写读往返、写入前后解码
+  逐样本一致、二次写入替换旧值、Ogg-FLAC 显式拒绝且不触碰原文件」。
 - **公开 `AudioSource` 数据源扩展点**：新增 `AudioFile.openSource(source)` 与
   `audio4cj.format.AudioSource` 接口，网络流 / 加密文件 / 数据库大字段等来源可以
   **免落盘、免整体读入**地解码（`openBytes` 要求已有完整字节，`openSource` 只需可定位读取）。
@@ -128,7 +133,7 @@ ID3v2.4 帧格式标志（数据长度指示/压缩/加密）未跳过；`hasNoS
   与 seek 口径、Ogg-FLAC 时长、旧 ID3v2 声明长度过大时写标签保留音频、
   MP3 IS 帧不越界崩溃、PcmStats 非有限样本、FrameStream 取消/关闭语义、
   截断 FLAC 抛异常。
-- 仓库侧全量 `cjpm test`：**352 / 352** 通过，`SKIPPED = 0`（2026-12-03，SDK 1.2.0）。
+- 仓库侧全量 `cjpm test`：**356 / 356** 通过，`SKIPPED = 0`（2026-12-03，SDK 1.2.0）。
 
 ## 0.3.2
 

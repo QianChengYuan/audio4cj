@@ -411,7 +411,7 @@ main() {
 public static func writeTags(path: String, tag: Tag): Unit
 ```
 
-**写入标签 —— 支持 MP3（ID3v2.3）与 FLAC（Vorbis comment），属于「安全子集」。**
+**写入标签 —— 支持 MP3（ID3v2.3）、FLAC 与 Ogg Vorbis（Vorbis comment），属于「安全子集」。**
 
 安全子集的边界（违反这些保证的场景不会发生，但也请勿预期更多能力）：
 
@@ -422,6 +422,12 @@ public static func writeTags(path: String, tag: Tag): Unit
 | 只写标准字段 | 同左：`title` / `artist` / `album` / `albumArtist` / `year` / `genre` / `track` / `trackTotal` / `disc` / `discTotal` / `lyrics` / `comment` / `composer` / `coverArt` + `coverMime`；**`extra` 兜底字段不写入** | 同左 |
 | 原子落盘 | 先写 `<path>.a4cj_tmp.<毫秒时间戳>`（唯一名，避免并发写互相截断）再换名覆盖；任一步失败，临时文件清理、原文件完整保留 | 同左 |
 
+> **Ogg Vorbis（0.3.4 起）**：只重写 id / comment / setup 三个头部包所在的页，
+> 其后所有音频页**逐位保留**（头部页数变化时才改写 page_sequence 并重算 CRC，
+> 且只改第一条逻辑流的序号空间）；写入前后解码结果逐样本一致。链式 Ogg 只写第一条
+> 逻辑流的标签；Ogg-FLAC（标签在 FLAC 块链里）与 Opus（OpusTags）会被显式拒绝，
+> 不会写坏文件。
+>
 > **旧标签长度异常**：MP3 写入前会读取旧 ID3v2 头声明的长度；若该长度超过文件实际大小
 > （文件被截断或头部损坏），按 `0` 处理，**绝不因此跳过音频数据** —— 修复前该情形会把
 > 整个文件内容当成"旧标签"跳过，写完后只剩新标签。

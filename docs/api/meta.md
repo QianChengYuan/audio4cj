@@ -218,7 +218,7 @@ func dumpExtras(tag: Tag): Unit {
 | FLAC `PICTURE` 块（封面） | ✅ 已实现 |
 | Speex 注释头 | ⏳ 未覆盖（见下） |
 | APE tag 解析 | ⏳ **独立 APE 容器**未排期；**MP3 文件尾的 APEv2 已支持**（按 ID3v2 > APEv2 > ID3v1 合并） |
-| 标签**写入**（v0.2.0，安全子集） | ✅ MP3（ID3v2.3）/ FLAC（Vorbis comment）；其余容器不支持 —— 入口见 [facade.md 的 `writeTags`](facade.md#3121-writetags静态v020-新增安全子集) |
+| 标签**写入**（v0.2.0，安全子集） | ✅ MP3（ID3v2.3）/ FLAC（Vorbis comment）/ Ogg Vorbis（0.3.4 起）；其余容器不支持 —— 入口见 [facade.md 的 `writeTags`](facade.md#3121-writetags静态v020-新增安全子集) |
 
 ### 3.1 各体系的字段覆盖
 
@@ -247,7 +247,7 @@ func dumpExtras(tag: Tag): Unit {
 
 ### 3.2 已知限制
 
-- **标签写入是安全子集**（v0.2.0）：只覆盖 MP3（ID3v2.3）与 FLAC（Vorbis comment）两个容器；只写**有值的标准字段**，`extra` 兜底字段不回写（键名体系歧义，宁可丢弃也不写错）；音频数据逐位保留，原子落盘。详见 [facade.md 的 `writeTags`](facade.md#3121-writetags静态v020-新增安全子集)；
+- **标签写入是安全子集**（v0.2.0）：只覆盖 MP3（ID3v2.3）、FLAC 与 Ogg Vorbis（Vorbis comment）三个容器（Ogg 只重写头部页，音频页逐位保留）；只写**有值的标准字段**，`extra` 兜底字段不回写（键名体系歧义，宁可丢弃也不写错）；音频数据逐位保留，原子落盘。详见 [facade.md 的 `writeTags`](facade.md#3121-writetags静态v020-新增安全子集)；
 - **Speex 注释头未覆盖**：Speex 的注释机制与 Vorbis comment 的两种 magic（`\x03"vorbis"` / `"OpusTags"`）都不同，因此对 Speex 返回**空 `Tag`**（不报错）；
 - **FLAC 封面的两条载体**：原生 FLAC 的 `PICTURE` 块（元数据块类型 6）与 Vorbis comment 的 `METADATA_BLOCK_PICTURE`（base64 编码的同一结构）**均已支持**，两者共用同一份解析实现。同一文件两者并存时**注释头优先、`PICTURE` 块补空**；同一文件有多个 `PICTURE` 块时 **front cover（图片类型 3）优先**，同类型先到者胜；
 - **FLAC 标签读取窗口按需扩张**：默认从文件头 256 KB 起扫描，若该窗口内**只有封面、没有标准字段**就继续翻倍（上限 16 MB）。因此数百 KB 的 `METADATA_BLOCK_PICTURE` 不再让 `readTags` "读不到标签"；超过 16 MB 的封面会被放弃（返回其余标准字段）；

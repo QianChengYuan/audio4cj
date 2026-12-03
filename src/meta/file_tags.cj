@@ -213,7 +213,7 @@ private func oldId3v2SizeAtHead(f: File): Int64 {
 ///
 /// 临时文件名带毫秒时间戳，避免两个并发写入者共用固定名 `xxx.a4cj_tmp`
 /// 互相截断；任何失败都会在 finally 里删掉自己的临时文件，不留残骸。
-private func atomicReplace(path: String, bytes: Array<UInt8>): Unit {
+protected func atomicReplace(path: String, bytes: Array<UInt8>): Unit {
     let stamp = DateTime.now().toUnixTimeStamp().toMilliseconds()
     let tmpPath = "${path}.a4cj_tmp.${stamp}"
     var done = false

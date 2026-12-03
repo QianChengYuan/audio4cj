@@ -406,6 +406,7 @@ public class AudioFile <: Resource {
     /// 支持的容器与载体：
     ///   - MP3 → ID3v2.3（v0.2.0 起）
     ///   - FLAC → Vorbis comment（v0.2.0 起）
+    ///   - Ogg Vorbis → Vorbis comment（0.3.4 起；只重写头部页，音频页逐位保留）
     ///
     /// 抛出：
     ///   - 文件不存在 / 无权限 → `std.fs` 的 `FSException`
@@ -417,6 +418,8 @@ public class AudioFile <: Resource {
             writeMp3TagsToFile(path, tag)
         } else if (probe.container == "flac") {
             writeFlacTagsToFile(path, tag)
+        } else if (probe.container == "ogg" && probe.codec == "vorbis") {
+            writeOggVorbisTagsToFile(path, tag)
         } else {
             throw FormatNotSupportedException(
                 "标签写入目前仅支持 MP3（ID3v2.3）与 FLAC（Vorbis comment）安全子集：${formatLabel(probe)}（${path}）")
