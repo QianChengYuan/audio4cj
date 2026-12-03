@@ -61,6 +61,9 @@ protected class WavFormatReader <: FormatReader {
     /// None 表示文件不含 INFO 标签（此时 metadata() 返回空 Tag）
     private var _infoBody: ?Array<UInt8> = None
 
+    /// RF64 的 ds64 声明 data 长度（-1 表示非 RF64 或尚未读到）
+    private var _rf64DataSize: Int64 = -1
+
     private var _closed: Bool = false
 
     /// 打开并解析 WAV 头。文件不存在或结构非法时抛出异常。
@@ -286,8 +289,11 @@ protected class WavFormatReader <: FormatReader {
         if (_src.readSome(riff) < 12) {
             throw CorruptedFileException("文件过短，不是合法 WAV（${_path}）")
         }
-        if (!matchAsciiAt(riff, 0, "RIFF") || !matchAsciiAt(riff, 8, "WAVE")) {
-            throw CorruptedFileException("缺少 RIFF/WAVE 标识（${_path}）")
+        if (!matchAsciiAt(riff, 0, "RIFF") && !matchAsciiAt(riff, 0, "RF64")) {
+            throw CorruptedFileException("缺少 RIFF/RF64 与 WAVE 标识（${_path}）")
+        }
+        if (!matchAsciiAt(riff, 8, "WAVE")) {
+            throw CorruptedFileException("缺少 RIFF/RF64 与 WAVE 标识（${_path}）")
         }
 
         // ---- 2. 遍历 chunk ----
@@ -314,7 +320,21 @@ protected class WavFormatReader <: FormatReader {
             }
             let bodyOffset = offset + 8
 
-            if (matchAsciiAt(ch, 0, "fmt ")) {
+            if (matchAsciiAt(ch, 0, "ds64")) {
+                // RF64 的 64 位长度：riffSize(8) + dataSize(8) + sampleCount(8)。
+                // 这里只用到 dataSize；RIFF 的 32 位长度不足以描述这类文件。
+                if (size < 28) {
+                    throw CorruptedFileException("RF64 的 ds64 块过短：${size} 字节（需 ≥ 28）")
+                }
+                let body = Array<UInt8>(28, repeat: 0)
+                _src.seekTo(bodyOffset)
+                if (_src.readSome(body) < 28) {
+                    throw CorruptedFileException("RF64 的 ds64 块内容不完整")
+                }
+                let lo = Int64(readUInt32LE(body, 8))
+                let hi = Int64(readUInt32LE(body, 12))
+                _rf64DataSize = (hi << 32) | lo
+            } else if (matchAsciiAt(ch, 0, "fmt ")) {
                 if (size < 16 || size > 4096) {
                     throw CorruptedFileException("fmt chunk 长度异常：${size}")
                 }
@@ -332,16 +352,21 @@ protected class WavFormatReader <: FormatReader {
                 }
                 if (!dataSeen) {
                     _dataOffset = bodyOffset
+                    // RF64 的 data 块长度写成哨兵 0xFFFFFFFF，真实长度在 ds64 里。
+                    var declared = size
+                    if (size == 0xFFFFFFFF && _rf64DataSize >= 0) {
+                        declared = _rf64DataSize
+                    }
                     // data 声明的长度可能大于文件实际剩余字节（截断下载 / 写坏的文件）。
                     // 按实际可用字节裁剪：否则 info() 时长虚高、seekTo 谎报落点，
                     // 解码端还会读到不存在的数据。
                     let avail = _src.length() - bodyOffset
                     _dataSize = if (avail < 0) {
                         0
-                    } else if (size > avail) {
+                    } else if (declared > avail) {
                         avail
                     } else {
-                        size
+                        declared
                     }
                     dataSeen = true
                 }

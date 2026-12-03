@@ -79,6 +79,15 @@
   不做隐式重排。回归用例 `PcmResampleRemixTest` 锁死下混增益、上混、6ch→1ch、Vorbis 序重排
   与非法声道数。
 
+- **WAV 写出不再受 4 GiB 与内存限制（`WavStreamWriter`）**：`wavBytes` 必须把整段 PCM
+  放在内存里、RIFF 的 32 位长度又把单文件卡在约 4 GiB。新增流式写入器：打开时写占位头，
+  `write` 逐块转 PCM 落盘，`finalize` 回填长度；`rf64: true` 用 `ds64` 承载 64 位长度，
+  普通 RIFF 超限时抛异常并提示改用 RF64（不静默写坏文件）。读取器同步支持 `RF64` 头
+  （`probe` 也识别为可解码 wav），`info().totalFrames` 取 `ds64` 的 sampleCount。门面入口
+  `AudioFile.openRecorder`。回归用例 `WavStreamWriterTest` 锁死「RIFF/RF64 输出与
+  `wavBytes` 逐字节一致、`ds64` 三个 64 位字段、本库读回、采样率不一致/关闭后写入/`abort`
+  清理」。外部验证：ffprobe 正确报 `pcm_s16le / 48000 Hz / mono`，ffmpeg 解码 4096 帧。
+
 ## 0.3.3
 
 ### 修复（2026-12-02 缺陷审查轮）
@@ -169,7 +178,7 @@ ID3v2.4 帧格式标志（数据长度指示/压缩/加密）未跳过；`hasNoS
   与 seek 口径、Ogg-FLAC 时长、旧 ID3v2 声明长度过大时写标签保留音频、
   MP3 IS 帧不越界崩溃、PcmStats 非有限样本、FrameStream 取消/关闭语义、
   截断 FLAC 抛异常。
-- 仓库侧全量 `cjpm test`：**381 / 381** 通过，`SKIPPED = 0`（2026-12-03，SDK 1.2.0）。
+- 仓库侧全量 `cjpm test`：**385 / 385** 通过，`SKIPPED = 0`（2026-12-03，SDK 1.2.0）。
 
 ## 0.3.2
 

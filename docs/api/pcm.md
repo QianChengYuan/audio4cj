@@ -249,7 +249,7 @@ public func wavBytes(buffer: AudioBuffer, bitsPerSample!: Int64 = 16, floatForma
 | `bitsPerSample` | 整型 8 / 16 / 24 / 32，缺省 **16**（最通用的交换格式；交给系统播放时比 32 位浮点更少踩驱动差异） |
 | `floatFormat` | 为 `true` 时写出 **32 位 IEEE 浮点** WAV（`wFormatTag = 3`，样本按位写出、不做数值量化），此时 `bitsPerSample` 只能是 32；缺省 `false` |
 
-**抛出**：`Audio4CjException` —— 位深不受支持、声道数非正、数据区超过 WAV 的 32 位长度上限（约 4 GiB）。
+**抛出**：`Audio4CjException` —— 位深不受支持、声道数非正、数据区超过 WAV 的 32 位长度上限（约 4 GiB；长音频请用第八节的 `WavStreamWriter` + `rf64: true`）。
 
 > 只产出字节、不写文件：写文件只多一行 `std.fs`，而"拿到字节"能被更多场景复用
 > （内存播放、网络发送、二次加工）。产物落到哪里应由使用者决定。
@@ -380,7 +380,40 @@ main() {
 }
 ```
 
-## 八、完整示例：手工构造 PCM 并转换
+## 八、流式写出（`WavStreamWriter`，v0.3.4 新增）
+
+`wavBytes` 要求整段 PCM 先驻留内存，且 WAV 的 32 位长度字段把单文件卡在约 4 GiB。
+`WavStreamWriter` 边写边落盘，并可用 RF64（`ds64` 块，64 位长度）承载更大的数据：
+
+```cangjie
+public class WavStreamWriter {
+    public init(path: String, sampleRate: Int64, channels: Int64,
+                bitsPerSample!: Int64 = 16, floatFormat!: Bool = false, rf64!: Bool = false)
+    public func write(buffer: AudioBuffer): Int64      // 返回本次写出的帧数
+    public func finalize(): Bool                       // 回填头部并关闭；幂等
+    public func abort(): Unit                          // 关闭并删除半成品
+    public prop framesWritten: Int64
+    public prop dataBytes: Int64
+}
+```
+
+约定：
+
+- 打开时写**占位头**，`finalize()` 回填真实长度；忘记 `finalize` 的文件头长度是 0。
+- 所有块的采样率与声道数必须与打开时一致（WAV 的 `fmt` 块只写一次），否则抛 `Audio4CjException`。
+- `rf64: false`（默认）下数据超过 32 位长度上限时 `write` **抛异常**并提示改用 `rf64: true`，不静默写出损坏文件。
+- RF64 文件本库也能读回：`WavFormatReader` 支持 `RF64` + `ds64`，`info().totalFrames` 取 `ds64` 的 sampleCount。
+- 门面便捷入口：`AudioFile.openRecorder(path, sampleRate, channels, bitsPerSample!, floatFormat!, rf64!)`。
+
+```cangjie
+let rec = AudioFile.openRecorder("long.wav", 48000, 2, bitsPerSample: 24, rf64: true)
+while (let Some(chunk) <- stream.next()) {
+    rec.write(chunk)
+}
+rec.finalize()
+```
+
+## 九、完整示例：手工构造 PCM 并转换
 
 ```cangjie
 import audio4cj.pcm.AudioBuffer

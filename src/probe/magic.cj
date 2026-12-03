@@ -94,6 +94,14 @@ protected func detectBytes(head: Array<UInt8>): ProbeResult {
         return ProbeResult("riff", "application/riff", false)
     }
 
+    // ---- RF64（> 4 GiB 的 WAV）：魔数为 "RF64"，子类型同样在偏移 8 ----
+    if (matchAt(head, 0, ascii("RF64"))) {
+        if (matchAt(head, 8, ascii("WAVE"))) {
+            return ProbeResult("wav", "audio/wav", true)
+        }
+        return ProbeResult("rf64", "application/riff", false)
+    }
+
     // ---- FORM 容器族（AIFF / AIFC）----
     if (matchAt(head, 0, ascii("FORM"))) {
         if (matchAt(head, 8, ascii("AIFF"))) {

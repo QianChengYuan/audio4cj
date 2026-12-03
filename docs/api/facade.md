@@ -510,6 +510,25 @@ try (f = AudioFile.open("./song.oga")) {
 > 与之对照：**数据方法**（`info` / `metadata` / `stream` / `readAll` / `seekFrames` / `seekTo`）
 > 在关闭后一律抛 `ClosedResourceException`。
 
+### 3.14 `openRecorder`（静态，v0.3.4 新增）
+
+```cangjie
+public static func openRecorder(
+    path: String,
+    sampleRate: Int64,
+    channels: Int64,
+    bitsPerSample!: Int64 = 16,
+    floatFormat!: Bool = false,
+    rf64!: Bool = false
+): WavStreamWriter
+```
+
+打开一个 **WAV 流式写入器**（边解码边落盘，不要求整段 PCM 在内存），是
+`audio4cj.pcm.WavStreamWriter` 的门面入口。`rf64: true` 时用 RF64（`ds64` 64 位长度）
+承载超过 4 GiB 的数据；不传而数据超限时 `write` 会抛 `Audio4CjException` 并提示改用
+RF64，不静默写出损坏文件。写入器由调用方负责 `finalize()` 或 `abort()`，
+详见 [pcm.md 第八节](pcm.md#八流式写出wavstreamwatcherv034-新增)。
+
 ## 四、异常对照表
 
 | 调用 | 可能抛出的异常 |

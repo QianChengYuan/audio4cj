@@ -27,7 +27,7 @@ private let WAV_HEADER_BYTES: Int64 = 44
 
 /// WAV 的长度字段是 32 位，故单次打包的数据区上限约 4 GiB。
 /// 与之对应的上限在源码里是显式的 —— 让它以异常呈现，好过静默截断。
-private let WAV_MAX_DATA_BYTES: Int64 = 0xFFFFFFFF - 36
+internal let WAV_MAX_DATA_BYTES: Int64 = 0xFFFFFFFF - 36
 
 /// 把一个音频缓冲打包成内存中的 WAV（PCM 整型）字节。
 ///
@@ -121,7 +121,7 @@ public func wavBytes(buffer: AudioBuffer, bitsPerSample!: Int64 = 16, floatForma
 // ---------------------------------------------------------------------------
 
 /// 把 f32 样本按小端 float32 写出（与读侧的 WAVE_FORMAT_IEEE_FLOAT 对称）。
-private func f32ToFloatBytes(samples: Array<Float32>): Array<UInt8> {
+internal func f32ToFloatBytes(samples: Array<Float32>): Array<UInt8> {
     let out = Array<UInt8>(samples.size * 4, repeat: 0)
     var i: Int64 = 0
     while (i < samples.size) {
@@ -136,7 +136,7 @@ private func f32ToFloatBytes(samples: Array<Float32>): Array<UInt8> {
     out
 }
 
-private func putAscii(out: Array<UInt8>, offset: Int64, s: String): Int64 {
+internal func putAscii(out: Array<UInt8>, offset: Int64, s: String): Int64 {
     let bytes = s.toArray()
     var i: Int64 = 0
     while (i < bytes.size) {
@@ -146,13 +146,13 @@ private func putAscii(out: Array<UInt8>, offset: Int64, s: String): Int64 {
     offset + bytes.size
 }
 
-private func putU16(out: Array<UInt8>, offset: Int64, v: UInt16): Int64 {
+internal func putU16(out: Array<UInt8>, offset: Int64, v: UInt16): Int64 {
     out[offset] = UInt8(v & 0xFF)
     out[offset + 1] = UInt8((v >> 8) & 0xFF)
     offset + 2
 }
 
-private func putU32(out: Array<UInt8>, offset: Int64, v: UInt32): Int64 {
+internal func putU32(out: Array<UInt8>, offset: Int64, v: UInt32): Int64 {
     out[offset] = UInt8(v & 0xFF)
     out[offset + 1] = UInt8((v >> 8) & 0xFF)
     out[offset + 2] = UInt8((v >> 16) & 0xFF)

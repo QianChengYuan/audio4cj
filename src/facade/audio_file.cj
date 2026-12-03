@@ -2,7 +2,7 @@ package audio4cj.facade
 
 import audio4cj.core.*
 import audio4cj.meta.*
-import audio4cj.pcm.AudioBuffer
+import audio4cj.pcm.{AudioBuffer, WavStreamWriter}
 import audio4cj.stream.FrameStream
 import audio4cj.probe.*
 import audio4cj.format.*
@@ -231,6 +231,27 @@ public class AudioFile <: Resource {
             }
             throw e
         }
+    }
+
+    /// 打开一个 WAV 流式写入器（边解码边落盘，不要求整段 PCM 在内存）。
+    ///
+    /// WAV 的 32 位长度字段把单文件卡在约 4 GiB；需要录制更长内容时传
+    /// `rf64: true`，写入器会用 RF64（`ds64`）格式，本库的读取器同样支持。
+    /// 未传 `rf64` 而数据超限时 `write` 会抛异常，不会静默写出损坏文件。
+    ///
+    /// 参数：
+    /// - `bitsPerSample`：8 / 16 / 24 / 32 整型；配 `floatFormat: true` 写 32 位浮点。
+    /// - `rf64`：`true` 时直接使用 RF64 头。
+    public static func openRecorder(
+        path: String,
+        sampleRate: Int64,
+        channels: Int64,
+        bitsPerSample!: Int64 = 16,
+        floatFormat!: Bool = false,
+        rf64!: Bool = false
+    ): WavStreamWriter {
+        WavStreamWriter(path, sampleRate, channels, bitsPerSample: bitsPerSample,
+            floatFormat: floatFormat, rf64: rf64)
     }
 
     /// 以 FLAC 读取器 + 解码器装配 `AudioFile`。
