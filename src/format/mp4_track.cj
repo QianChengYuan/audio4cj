@@ -238,7 +238,19 @@ private func mp4EsdsObjectType(data: Array<UInt8>, start: Int64, end: Int64): In
     if (pos >= end || data[pos] != 0x04u8) {
         return -1
     }
-    pos += 2 // tag + 长度（DecoderConfigDescriptor 长度在这里不需要）
+    // DecoderConfigDescriptor：tag(0x04) + **7 位续长编码**的长度 + objectTypeIndication。
+    // 长度字段宽度随描述符长度变化（MP3 轨道常见 4 字节 80 80 80 0D，AAC 常见 1 字节）；
+    // 旧代码固定 +2（只跳 1 字节长度），遇到多字节长度会把长度字节当成编码值。
+    pos += 1
+    shift = 0
+    while (pos < end && shift < 28) {
+        let b = data[pos]
+        pos += 1
+        if ((b & 0x80u8) == 0u8) {
+            break
+        }
+        shift += 7
+    }
     if (pos >= end) {
         return -1
     }
@@ -493,6 +505,27 @@ private func mp4ExpandSamples(
         chunk += 1
     }
     (offsets.toArray(), sizes.toArray())
+}
+
+/// 只读查看 MP4 文件第一条音频轨的编码标识（`alac` / `mp3` / `aac` / `unknown`）。
+///
+/// 门面需要先知道"能不能解"再决定装配哪条路径：ALAC 走 `Mp4AlacFormatReader`，
+/// MP3 走 `Mp4Mp3FormatReader`，AAC/未知直接报不支持。这里只解析 moov，
+/// 不读采样数据，代价是一次文件打开 + moov 解析。
+public func mp4TrackCodec(path: String): String {
+    let src = FileByteSource(path)
+    try {
+        let track = mp4ReadAudioTrack(src, path)
+        track.codec
+    } finally {
+        src.close()
+    }
+}
+
+/// 同 `mp4TrackCodec`，但面向内存字节（`openBytes` 的 MP4 分支）。
+public func mp4TrackCodecOfBytes(bytes: Array<UInt8>): String {
+    let src = MemoryByteSource(bytes)
+    mp4ReadAudioTrack(src, "<memory:mp4>").codec
 }
 
 /// 读取 MP4 的第一条音频轨（不存在则抛 FormatNotSupportedException）。

@@ -33,7 +33,7 @@
 
 | 能力 | 当前支持 | 入口 |
 |---|---|---|
-| **解码** | WAV（整型 8/16/24/32 位 + **32 位浮点**）、FLAC、Ogg 封装的 FLAC、MP3（Layer III）、Ogg Vorbis（含**链式多逻辑流**：采样率/声道一致的多段文件按顺序续解）、**MP4/M4A 封装的 ALAC**（Apple Lossless，0.3.4 起） | `AudioFile.open` / `openBytes` / `openSource` |
+| **解码** | WAV（整型 8/16/24/32 位 + **32 位浮点**）、FLAC、Ogg 封装的 FLAC、MP3（Layer III）、Ogg Vorbis（含**链式多逻辑流**：采样率/声道一致的多段文件按顺序续解）、**MP4/M4A 封装的 ALAC 与 MP3**（0.3.4 起） | `AudioFile.open` / `openBytes` / `openSource` |
 | **标签读取** | MP3（ID3v1/v2.2/2.3/2.4 + APEv2 尾标签）、FLAC（Vorbis comment + `PICTURE`）、WAV（`LIST/INFO`）、OGG（Vorbis / Opus / FLAC-in-Ogg）、MP4（`ilst`） | `metadata()` / `readTags()` |
 | **标签写入**（0.2.0） | MP3（ID3v2.3）、原生 FLAC、**Ogg Vorbis**（Vorbis comment）、**WAV**（LIST/INFO）与 **MP4/M4A**（ilst，0.3.4）；只写标准字段、音频数据逐位保留、原子落盘 | `writeTags()` |
 | **容器探测** | 十余种容器；Ogg 精确识别到子编码（vorbis / opus / flac / speex） | `format()` |
@@ -43,9 +43,9 @@
 | **内存直通**（0.2.0） | `openBytes` 对全部可解码容器免落盘；传入数组不拷贝 | `AudioFile.openBytes` |
 | **自定义数据源**（0.3.4） | 公开 `AudioSource` 接口：网络流、加密文件、数据库大字段等来源免落盘、免整体读入 | `AudioFile.openSource` |
 
-**可解码 ≠ 可读标签**：Ogg/Opus 与 MP4 内的 AAC 目前不能解码，但 Ogg/Opus、MP4 的标签可以用 `readTags()` 读；裸 AAC（ADTS）目前既不能解码，也不能读标签。MP4 内的 ALAC 现在可解码（0.3.4 起）。
+**可解码 ≠ 可读标签**：Ogg/Opus 与 MP4 内的 AAC 目前不能解码，但 Ogg/Opus、MP4 的标签可以用 `readTags()` 读；裸 AAC（ADTS）目前既不能解码，也不能读标签。MP4 内的 ALAC 与 MP3 现在可解码（0.3.4 起）。
 
-**明确不做**：Ogg/Opus、Ogg/Speex、AAC（ADTS 与 MP4 封装；MP4 内的 ALAC 已支持）、分片 MP4（`moof`）解码；**MP3 Layer I/II**（只支持 Layer III，Layer I/II 在 `open()` 入口即抛 `FormatNotSupportedException`，不做半成品解码）；实时流协议（RTP / RTSP / WebRTC）。完整边界见[文档总览](docs/README.md#六尚未实现)。
+**明确不做**：Ogg/Opus、Ogg/Speex、AAC（ADTS 与 MP4 封装；MP4 内的 ALAC/MP3 已支持）、分片 MP4（`moof`）解码；**MP3 Layer I/II**（只支持 Layer III，Layer I/II 在 `open()` 入口即抛 `FormatNotSupportedException`，不做半成品解码）；实时流协议（RTP / RTSP / WebRTC）。完整边界见[文档总览](docs/README.md#六尚未实现)。
 
 ## 快速开始
 
@@ -178,7 +178,7 @@ audio4cj = "0.3.3"
 
 测试套件**不依赖任何外部工具**，也不需要联网，在**源码仓库内**可完整运行：
 
-> **仓库侧全量 `cjpm test`：402 / 402 通过，`SKIPPED = 0`**
+> **仓库侧全量 `cjpm test`：406 / 406 通过，`SKIPPED = 0`**
 > （2026-12-02 实测，SDK 1.2.0；CI 另按最低支持版本 1.1.0 验证同一套用例）。
 >
 > **制品包内只带 18 个纯内存、零副作用的测试文件**（当前清单见 `cjpm.toml` 的 `include`

@@ -88,7 +88,7 @@ public class AudioFile <: Resource {
             // 会让使用者以为整个文件都用不了。
             throw FormatNotSupportedException(
                 "不支持的音频格式：${formatLabel(probe)}（${probe.mimeType}）。" +
-                    "当前可解码 WAV / FLAC / MP3，以及 Ogg 封装的 FLAC / Vorbis；" +
+                    "当前可解码 WAV / FLAC / MP3，Ogg 封装的 FLAC / Vorbis，以及 MP4 内的 ALAC / MP3（按轨道编码判定）；" +
                     "其余容器可能仍可用 AudioFile.readTags 读取标签。")
         }
 
@@ -143,7 +143,7 @@ public class AudioFile <: Resource {
         if (!probe.supported && probe.container != "mp4") {
             throw FormatNotSupportedException(
                 "不支持的音频格式：${formatLabel(probe)}（${probe.mimeType}）。" +
-                    "当前可解码 WAV / FLAC / MP3、Ogg 封装的 FLAC / Vorbis 与 MP4 内的 ALAC；" +
+                    "当前可解码 WAV / FLAC / MP3、Ogg 封装的 FLAC / Vorbis，以及 MP4 内的 ALAC / MP3（按轨道编码判定）；" +
                     "其余容器可能仍可用 AudioFile.readTags 读取标签。")
         }
 
@@ -155,11 +155,26 @@ public class AudioFile <: Resource {
             case "wav" => assembleWav(WavFormatReader(MemoryByteSource(bytes), "<memory:wav>"), "<memory:wav>",
                 formatInfoOf(probe))
             case "flac" => openFlac(MemoryByteSource(bytes), "<memory:flac>", formatInfoOf(probe))
-            case "mp4" => assembleMp4(
-                Mp4AlacFormatReader(MemoryByteSource(bytes), "<memory:mp4>"),
-                "<memory:mp4>",
-                FormatInfo("mp4", "alac", "mp4/alac", "audio/mp4")
-            )
+            case "mp4" =>
+                // MP4 的可解性取决于轨道编码：ALAC 与 MP3 有实现，AAC/其他报编码名。
+                let mp4Codec = mp4TrackCodecOfBytes(bytes)
+                if (mp4Codec == "alac") {
+                    assembleMp4(
+                        Mp4AlacFormatReader(MemoryByteSource(bytes), "<memory:mp4>"),
+                        "<memory:mp4>",
+                        FormatInfo("mp4", "alac", "mp4/alac", "audio/mp4")
+                    )
+                } else if (mp4Codec == "mp3") {
+                    openMp4Mp3(
+                        Mp4Mp3FormatReader(MemoryByteSource(bytes), "<memory:mp4>"),
+                        "<memory:mp4>",
+                        FormatInfo("mp4", "mp3", "mp4/mp3", "audio/mp4")
+                    )
+                } else {
+                    throw FormatNotSupportedException(
+                        "MP4 内音频编码为 ${mp4Codec}，本库目前可解 ALAC 与 MP3" +
+                            "（AAC/其他编码尚未实现）：<memory:mp4>")
+                }
             case "ogg" =>
                 // 与 open() 同理：容器级与编码级两道关卡分开（见 open 的注释）。
                 // FLAC 需要 OggFlacByteSource 把页体接成连续字节流；Vorbis 则由
@@ -210,7 +225,7 @@ public class AudioFile <: Resource {
             source.close()
             throw FormatNotSupportedException(
                 "不支持的音频格式：${formatLabel(probe)}（${probe.mimeType}）。" +
-                    "当前可解码 WAV / FLAC / MP3，以及 Ogg 封装的 FLAC / Vorbis；" +
+                    "当前可解码 WAV / FLAC / MP3，Ogg 封装的 FLAC / Vorbis，以及 MP4 内的 ALAC / MP3（按轨道编码判定）；" +
                     "其余容器可能仍可用 AudioFile.readTags 读取标签。")
         }
 
@@ -306,13 +321,39 @@ public class AudioFile <: Resource {
         }
     }
 
-    /// 以 MP4（ALAC）读取器 + 解码器装配 `AudioFile`。
+    /// 以 MP4 读取器装配 `AudioFile`。
     ///
-    /// "MP4 是否可解"取决于轨道内的编码：ALAC 可解，AAC / MP3-in-MP4 尚不支持。
-    /// 编码判定在读取器构造里完成（解析 stsd 后按编码决定），这里只负责装配；
-    /// 不支持的编码会以带具体编码名的 FormatNotSupportedException 抛出。
+    /// "MP4 是否可解"取决于轨道内的编码：ALAC 与 MP3 可解，AAC/未知编码不行。
+    /// 编码判定在读取器构造里完成（解析 stsd 后按编码决定），这里只按编码
+    /// 选择装配路径；不支持的编码会以带具体编码名的 FormatNotSupportedException 抛出。
     private static func openMp4(path: String): AudioFile {
-        assembleMp4(Mp4AlacFormatReader(path), path, FormatInfo("mp4", "alac", "mp4/alac", "audio/mp4"))
+        let codec = mp4TrackCodec(path)
+        if (codec == "alac") {
+            return assembleMp4(Mp4AlacFormatReader(path), path, FormatInfo("mp4", "alac", "mp4/alac", "audio/mp4"))
+        } else if (codec == "mp3") {
+            return openMp4Mp3(Mp4Mp3FormatReader(path), path, FormatInfo("mp4", "mp3", "mp4/mp3", "audio/mp4"))
+        }
+        throw FormatNotSupportedException(
+            "MP4 内音频编码为 ${codec}，本库目前可解 ALAC 与 MP3（AAC/其他编码尚未实现）：${path}"
+        )
+    }
+
+    /// 以 MP4 内 MP3 读取器 + MP3 解码内核装配 `AudioFile`。
+    ///
+    /// MP4 的 MP3 轨道在采样表里逐帧存放，`Mp4Mp3FormatReader` 会先把采样表
+    /// 接成连续 MPEG 流再复用既有 MP3 解码路径，因此这里的装配与普通 MP3 同构。
+    private static func openMp4Mp3(reader: Mp4Mp3FormatReader, path: String, formatInfo: FormatInfo): AudioFile {
+        try {
+            let decoder = Mp3PcmDecoder(
+                reader.sampleRate(),
+                reader.channels(),
+                reader.totalFrames()
+            )
+            AudioFile(path, reader, decoder, formatInfo)
+        } catch (e: Exception) {
+            reader.close()
+            throw e
+        }
     }
 
     /// 装配 MP4/ALAC 门面；装配链后半段抛异常时先关 reader。

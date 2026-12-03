@@ -24,9 +24,18 @@
   `stsd`（ALAC cookie）→ `stsz` → `stsc` → `stco/co64`，得到逐包偏移与大小；
   `src/format/alac_decoder.cj` 按帧解码（rice 残差 + LPC 预测 + 立体声去相关），
   输出 f32 交错 PCM。`seekTo` 精确到样本（帧可独立解码，帧内偏移在下一次读取时裁掉）。
-  MP4 内的 AAC/MP3 轨道与分片 MP4（`moof`）显式拒绝。回归用例 `AlacDecodeTest`
+  MP4 内的 AAC 轨道与分片 MP4（`moof`）显式拒绝。回归用例 `AlacDecodeTest`
   锁死「信息正确、PCM 与源 WAV 逐样本一致（44100 帧全等）、样本级 seek、
   AAC 拒绝时报告 codec 名、截断采样表报损坏」。
+- **MP4/M4A 内 MP3 轨道解码**：`.m4a`/`.mp4` 里以 `mp4a` + `esds` 包装的 MP3（ESDS
+  ObjectTypeIndication 0x6B/0x69）现在按轨道编码自动选择 MP3 解码器：
+  `src/format/mp4_mp3_reader.cj` 把 `stsz`/`stsc`/`stco` 采样表映射成一条连续的 MPEG
+  字节流（采样可分散在 `mdat` 各段，读取时按虚拟偏移二分定位），再交给既有 MP3 内核。
+  `openBytes` 同样按轨道编码分流。顺带修复 `mp4EsdsObjectType` 把
+  DecoderConfigDescriptor 的长度当成固定 1 字节的问题（MP3 轨道的长度是 4 字节续长
+  编码，旧实现会把长度字节误判成编码值，导致 `codec == "unknown"` 而打不开）。
+  回归用例 `Mp4Mp3Test`：解码帧数与声明一致、`openBytes` 与文件路径逐样本一致、
+  seek 后 ±1152 样本内与全量解码重合、AAC 轨道按编码名拒绝。
 - **链式 Ogg（多逻辑流）支持**：`oggcat` 等工具把多条 Vorbis 逻辑流首尾拼进同一个 `.ogg`
   文件时，旧版本只解第一条流、后半段**静默丢失**。现在按段续解：第 N 条流 EOS 后
   继续找下一条 BOS、重建解码内核，总帧数取各段 granule 之和；段边界按 granule 裁剪，
@@ -122,7 +131,7 @@
   （`enca`/`encv`）改为显式拒绝而不是当明文解。
 - 回归覆盖：`BugfixRegressionTest` 增补链式 seek、多路复用、缺 EOS、跨页 comment、
   header-only 五个用例；`AlacDecodeTest` 增补视频轨在前、`stco` 前置、QuickTime `wave`、
-  verbatim 四个用例。全量 `cjpm test` **402 / 402**。
+  verbatim 四个用例。全量 `cjpm test` **406 / 406**。
 
 ## 0.3.3
 

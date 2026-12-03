@@ -68,3 +68,4 @@ ogg/vorbis_chained.ogg	ogg	vorbis
 ogg/vorbis_multiplexed.ogg	ogg	vorbis	# 合成件：q4 + 并行逻辑流的 BOS/数据页（音视频复用形态）
 ogg/vorbis_missing_eos.ogg	ogg	vorbis	# 合成件：链式拼接但首段末页缺 EOS 位
 ogg/vorbis_header_only.ogg	ogg	vorbis	# 合成件：仅 3 个头部包、无音频页（退化边界）
+mp4/mp3_s16_44100_stereo.m4a	mp4	
