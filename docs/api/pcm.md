@@ -245,7 +245,7 @@ public func wavBytes(buffer: AudioBuffer, bitsPerSample!: Int64 = 16, floatForma
 
 | 参数 | 说明 |
 |---|---|
-| `buffer` | 采样率与声道数取自它；**不做重采样与声道变换**（本库不统一采样率） |
+| `buffer` | 采样率与声道数取自它；**打包本身不做重采样与声道变换**（需要统一采样率/声道时显式调用 `resample` / `remixChannels`，见第七节） |
 | `bitsPerSample` | 整型 8 / 16 / 24 / 32，缺省 **16**（最通用的交换格式；交给系统播放时比 32 位浮点更少踩驱动差异） |
 | `floatFormat` | 为 `true` 时写出 **32 位 IEEE 浮点** WAV（`wFormatTag = 3`，样本按位写出、不做数值量化），此时 `bitsPerSample` 只能是 32；缺省 `false` |
 
@@ -312,7 +312,75 @@ public func peakEnvelope(buf: AudioBuffer, bins: Int64): Array<Float32>
 let env = peakEnvelope(buf, 200)   // 进度条宽度 200px → 200 个包络点
 ```
 
-## 七、完整示例：手工构造 PCM 并转换
+## 七、重采样与声道变换（v0.3.4 新增）
+
+解码得到的采样率与声道数随容器而定，本库**不做隐式转换**（`wavBytes` / `flacBytes` 都原样保留）。
+需要统一时用下面两个显式纯函数；它们都无状态、可并发调用，输入缓冲不被修改。
+
+### 7.1 重采样 `resample`
+
+```cangjie
+public enum ResampleQuality {
+    | Fast
+    | Balanced
+    | Best
+}
+
+public func resample(buffer: AudioBuffer, targetSampleRate: Int64, quality!: ResampleQuality = ResampleQuality.Balanced): AudioBuffer
+```
+
+Kaiser 窗加窗 sinc（β = 8），每相位 256 个相位、抽头数 2 × 半宽：
+
+| 质量档 | 半宽 | 每目标样本抽头 | 典型用途 |
+|---|---|---|---|
+| `Fast` | 8 | 16 | 预览、语音 |
+| `Balanced`（缺省） | 24 | 48 | 通用转存 |
+| `Best` | 64 | 128 | 离线母带 |
+
+- 系数逐相位归一化（直流不漂移）；低通截止取 `0.45 × min(1, 输出率/输入率)`，下采样不会混叠。
+- 输出帧数 = `ceil(源帧数 × 输出率 / 源率)`；目标率等于源率时返回**逐位拷贝**（不重采样）。
+- 代价参考：4800 帧立体声 `Balanced` 约 3 ms（SDK 1.2.0，单线程）。
+- **抛出**：`Audio4CjException` —— 目标采样率 ≤ 0。
+
+### 7.2 声道变换 `remixChannels` / `remixFromVorbisOrder`
+
+```cangjie
+public func remixChannels(buffer: AudioBuffer, targetChannels: Int64): AudioBuffer
+public func remixFromVorbisOrder(buffer: AudioBuffer): AudioBuffer
+```
+
+`remixChannels` 的规则（文档化，不随版本悄悄变）：
+
+| 变换 | 规则 |
+|---|---|
+| N → 1 | 非 LFE 声道等权平均 |
+| N → 2 | FL、FR 增益 1；C 0.707；环绕 0.707，按左/右交替分配；LFE 丢弃 |
+| N → 2 防削顶 | 整体再乘 `1 / (1 + 0.707 + 0.707 × 环绕数)` |
+| 1 → N | 复制到所有声道 |
+| 2 → N | 左→奇数位、右→偶数位 |
+| 其他 | 抛 `Audio4CjException` |
+
+`remixFromVorbisOrder` 处理的是**声道顺序约定**而非混音：Vorbis 的 6 声道序是
+`[FL, FC, FR, RL, RR, LFE]`、WAV 是 `[FL, FR, FC, LFE, BL, BR]`；3 声道 Vorbis 是
+`[FL, FC, FR]`、WAV 是 `[FL, FR, FC]`。本库解码一律**原样输出 Vorbis 序**（不做隐式重排），
+需要交给按 WAV 序解释的消费者时显式调用它。
+
+```cangjie
+import audio4cj.pcm.AudioBuffer
+import audio4cj.pcm.resample
+import audio4cj.pcm.remixChannels
+import audio4cj.pcm.remixFromVorbisOrder
+import audio4cj.pcm.wavBytes
+
+main() {
+    let pcm: AudioBuffer = /* 解码 6 声道 Vorbis 的结果 */
+    let stereo = remixChannels(remixFromVorbisOrder(pcm), 2)   // 先换成 WAV 序，再下混立体声
+    let cd = resample(stereo, 44100)                            // 48 kHz → 44.1 kHz
+    File.writeTo(Path("./cd.wav"), wavBytes(cd))
+}
+```
+
+## 八、完整示例：手工构造 PCM 并转换
 
 ```cangjie
 import audio4cj.pcm.AudioBuffer

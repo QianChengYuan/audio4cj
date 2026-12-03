@@ -66,6 +66,18 @@
   帧逐字节相同。回归用例 `FlacStreamEncoderTest` 锁死「分块与一次性编码解码结果逐位一致、
   未知总长仍能解全、24 位可用、非法参数与状态机」。外部验证：分块编码产物交 ffmpeg 解码，
   PCM 与源 WAV 逐字节相同。
+- **重采样 `resample`**：解码输出的采样率随容器而定，此前只能落盘后借外部工具转换。新增
+  `resample(buffer, targetSampleRate, quality!)`：Kaiser 窗（β = 8）加窗 sinc，`Fast` /
+  `Balanced` / `Best` 半宽 8 / 24 / 64（16 / 48 / 128 抽头），逐相位归一化（直流不漂移）、
+  低通截止 `0.45 × min(1, 输出率/输入率)`（下采样不混叠），同采样率时返回逐位拷贝。回归用例
+  `PcmResampleRemixTest` 锁死「帧数比例、同速率逐位一致、直流增益、正弦与解析参考误差 < 0.01、
+  非法采样率」。4800 帧立体声 `Balanced` 约 3 ms。
+- **声道变换 `remixChannels` / `remixFromVorbisOrder`**：文档化的下混/上混规则（N→1 非 LFE
+  等权平均；N→2 的 C/环绕增益 0.707、LFE 丢弃、防削顶归一化；1/2→N 为复制/交替），以及把
+  Vorbis 声道序（6ch `[FL, FC, FR, RL, RR, LFE]`、3ch `[FL, FC, FR]`）重排成 WAV 序
+  `[FL, FR, FC, LFE, BL, BR]` / `[FL, FR, FC]` 的显式函数——本库解码仍原样输出 Vorbis 序，
+  不做隐式重排。回归用例 `PcmResampleRemixTest` 锁死下混增益、上混、6ch→1ch、Vorbis 序重排
+  与非法声道数。
 
 ## 0.3.3
 
@@ -157,7 +169,7 @@ ID3v2.4 帧格式标志（数据长度指示/压缩/加密）未跳过；`hasNoS
   与 seek 口径、Ogg-FLAC 时长、旧 ID3v2 声明长度过大时写标签保留音频、
   MP3 IS 帧不越界崩溃、PcmStats 非有限样本、FrameStream 取消/关闭语义、
   截断 FLAC 抛异常。
-- 仓库侧全量 `cjpm test`：**370 / 370** 通过，`SKIPPED = 0`（2026-12-03，SDK 1.2.0）。
+- 仓库侧全量 `cjpm test`：**381 / 381** 通过，`SKIPPED = 0`（2026-12-03，SDK 1.2.0）。
 
 ## 0.3.2
 
