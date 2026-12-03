@@ -29,6 +29,11 @@
   解码两段逐样本一致（容差 1e-6）。
   顺带修复：解码内核此前在 `nextPacket()` 循环外缓存，跨流切换后新流的前几个包会用
   上一段的内核状态解码（实测首块输出 128 帧而非 576 帧、整体错位并少 896 帧）。
+- **WAV `LIST/INFO` 标签写入**：`writeTags` 新增 WAV 载体。只替换 `LIST/INFO`
+  （`INAM`/`IART`/`IPRD`/`ICRD`/`IGNR`/`ICMT`/`ITRK`/`IMUS`），新块插在
+  `data` 之前，其余 RIFF 块与采样逐位保留，RIFF 长度字段重算；RIFF 块声明长度
+  越过文件末尾时拒绝写入且不触碰原文件。回归用例 `WavInfoTagWriteTest` 锁死
+  「写读往返、写入前后解码逐样本一致、二次写入替换旧值、截断 RIFF 拒绝写入」。
 - **Ogg Vorbis 标签写入**：`writeTags` 新增 Ogg Vorbis 载体（与 MP3 / FLAC 同一份
   `serializeVorbisComment`）。写入只重写 id / comment / setup 三个头部包所在的页，
   其后音频页逐位保留；头部页数变化时才改写 `page_sequence` 并重算 CRC，且只改第一条
@@ -133,7 +138,7 @@ ID3v2.4 帧格式标志（数据长度指示/压缩/加密）未跳过；`hasNoS
   与 seek 口径、Ogg-FLAC 时长、旧 ID3v2 声明长度过大时写标签保留音频、
   MP3 IS 帧不越界崩溃、PcmStats 非有限样本、FrameStream 取消/关闭语义、
   截断 FLAC 抛异常。
-- 仓库侧全量 `cjpm test`：**356 / 356** 通过，`SKIPPED = 0`（2026-12-03，SDK 1.2.0）。
+- 仓库侧全量 `cjpm test`：**360 / 360** 通过，`SKIPPED = 0`（2026-12-03，SDK 1.2.0）。
 
 ## 0.3.2
 

@@ -420,9 +420,11 @@ public class AudioFile <: Resource {
             writeFlacTagsToFile(path, tag)
         } else if (probe.container == "ogg" && probe.codec == "vorbis") {
             writeOggVorbisTagsToFile(path, tag)
+        } else if (probe.container == "wav") {
+            writeWavInfoTagsToFile(path, tag)
         } else {
             throw FormatNotSupportedException(
-                "标签写入目前仅支持 MP3（ID3v2.3）与 FLAC（Vorbis comment）安全子集：${formatLabel(probe)}（${path}）")
+                "标签写入目前仅支持 MP3（ID3v2.3）、FLAC、Ogg Vorbis（Vorbis comment）与 WAV（LIST/INFO）安全子集：${formatLabel(probe)}（${path}）")
         }
     }
 

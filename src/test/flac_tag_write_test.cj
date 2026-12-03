@@ -16,7 +16,7 @@ import std.fs.*
  *      解码结果必然相同；反过来解码一致也涵盖了帧区未被破坏的所有路径）；
  *   3. **旧标签替换**：flac_tagged 素材自带标签，写入后只读得新值；
  *   4. **封面往返**：coverArt → METADATA_BLOCK_PICTURE（base64）→ 读回一致；
- *   5. **异常路径**：非 MP3/FLAC 容器抛 FormatNotSupportedException。
+ *   5. **异常路径**：非支持容器（MP4/AAC）抛 FormatNotSupportedException。
  * ========================================================================== */
 @Test
 class FlacTagWriteTest {
@@ -166,10 +166,10 @@ class FlacTagWriteTest {
         @Expect(back.artist.getOrThrow(), "艺术家2")
     }
 
-    /// 非 MP3/FLAC 容器仍拒绝（WAV）。
+    /// 非 MP3/FLAC/Ogg/WAV 容器仍拒绝（MP4 内的 AAC）。
     @TestCase
     func rejectsNonMp3FlacContainers() {
-        let path = ftWrite("a4cj_ft_reject.wav", readWholeOf("testdata/wav/wav_s16_44100_stereo.wav"))
+        let path = ftWrite("a4cj_ft_reject.m4a", readWholeOf("testdata/mp4/aac_mp4_128k.m4a"))
         let before = readWholeOf(path)
 
         let t = Tag()
