@@ -39,7 +39,7 @@
 | **容器探测** | 十余种容器；Ogg 精确识别到子编码（vorbis / opus / flac / speex） | `format()` |
 | **流式读取** | `FrameStream` 同步拉取；`AsyncFrameStream` 后台解码 + 有界队列背压 | `stream()` |
 | **PCM 工具** | 位深转换、WAV 打包；峰值 / RMS / dBFS / LUFS / 峰值包络分析（0.2.0） | `audio4cj.pcm` |
-| **编码** | FLAC 16 位（0.1.5）/ 24 位（0.2.0）；WAV 8/16/24/32 位 | `audio4cj.encode` / `audio4cj.pcm` |
+| **编码** | FLAC 16 位（0.1.5）/ 24 位（0.2.0）；WAV 8/16/24/32 位与 32 位浮点（0.3.4） | `audio4cj.encode` / `audio4cj.pcm` |
 | **内存直通**（0.2.0） | `openBytes` 对全部可解码容器免落盘；传入数组不拷贝 | `AudioFile.openBytes` |
 | **自定义数据源**（0.3.4） | 公开 `AudioSource` 接口：网络流、加密文件、数据库大字段等来源免落盘、免整体读入 | `AudioFile.openSource` |
 
@@ -178,7 +178,7 @@ audio4cj = "0.3.3"
 
 测试套件**不依赖任何外部工具**，也不需要联网，在**源码仓库内**可完整运行：
 
-> **仓库侧全量 `cjpm test`：364 / 364 通过，`SKIPPED = 0`**
+> **仓库侧全量 `cjpm test`：365 / 365 通过，`SKIPPED = 0`**
 > （2026-12-02 实测，SDK 1.2.0；CI 另按最低支持版本 1.1.0 验证同一套用例）。
 >
 > **制品包内只带 18 个纯内存、零副作用的测试文件**（当前清单见 `cjpm.toml` 的 `include`

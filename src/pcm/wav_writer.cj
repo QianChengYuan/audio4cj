@@ -36,15 +36,24 @@ private let WAV_MAX_DATA_BYTES: Int64 = 0xFFFFFFFF - 36
 /// - 数据区超过 WAV 的 32 位长度上限（约 4 GiB）时抛 `Audio4CjException`
 ///
 /// 抛出：`Audio4CjException`（位深受支持、声道数非正、数据区超限）
-public func wavBytes(buffer: AudioBuffer, bitsPerSample!: Int64 = 16): Array<UInt8> {
-    if (!isSupportedPcmFormat(bitsPerSample, false)) {
-        throw Audio4CjException("wavBytes 不支持的位深：${bitsPerSample}（支持 8 / 16 / 24 / 32）")
+public func wavBytes(buffer: AudioBuffer, bitsPerSample!: Int64 = 16, floatFormat!: Bool = false): Array<UInt8> {
+    if (!isSupportedPcmFormat(bitsPerSample, floatFormat)) {
+        let kind = if (floatFormat) {
+            "浮点"
+        } else {
+            "整型"
+        }
+        throw Audio4CjException("wavBytes 不支持的位深：${bitsPerSample}（${kind}，支持 8 / 16 / 24 / 32 整型与 32 位浮点）")
     }
     if (buffer.channels <= 0) {
         throw Audio4CjException("wavBytes: 声道数须为正数，实际为 ${buffer.channels}")
     }
 
-    let data = f32ToPcm(buffer.samples, bitsPerSample)
+    let data = if (floatFormat) {
+        f32ToFloatBytes(buffer.samples)
+    } else {
+        f32ToPcm(buffer.samples, bitsPerSample)
+    }
     if (data.size > WAV_MAX_DATA_BYTES) {
         throw Audio4CjException(
             "wavBytes: 数据区 ${data.size} 字节超过 WAV 的 32 位长度上限（约 4 GiB）。" + "长音频请分块导出。")
@@ -83,8 +92,13 @@ public func wavBytes(buffer: AudioBuffer, bitsPerSample!: Int64 = 16): Array<UIn
     p = putU32(out, p, UInt32(WAV_HEADER_BYTES - 8 + data.size + pad))
     p = putAscii(out, p, "WAVE")
     p = putAscii(out, p, "fmt ")
-    p = putU32(out, p, 16) // fmt 块长度：PCM 整型固定 16
-    p = putU16(out, p, 1) // wFormatTag = 1 表示 PCM 整型（3 才是浮点）
+    p = putU32(out, p, 16) // fmt 块长度：PCM 整型/浮点都固定 16
+    let formatTag: UInt16 = if (floatFormat) {
+        3
+    } else {
+        1
+    }
+    p = putU16(out, p, formatTag) // wFormatTag：1=PCM 整型，3=IEEE 浮点
     p = putU16(out, p, UInt16(channels))
     p = putU32(out, p, UInt32(sampleRate))
     p = putU32(out, p, UInt32(sampleRate * channels * bps)) // nAvgBytesPerSec
@@ -105,6 +119,22 @@ public func wavBytes(buffer: AudioBuffer, bitsPerSample!: Int64 = 16): Array<UIn
 // ---------------------------------------------------------------------------
 // 小端写入（手写，避免依赖未知的 std.binary API；与 convert.cj 的解析侧对称）
 // ---------------------------------------------------------------------------
+
+/// 把 f32 样本按小端 float32 写出（与读侧的 WAVE_FORMAT_IEEE_FLOAT 对称）。
+private func f32ToFloatBytes(samples: Array<Float32>): Array<UInt8> {
+    let out = Array<UInt8>(samples.size * 4, repeat: 0)
+    var i: Int64 = 0
+    while (i < samples.size) {
+        let bits = UInt32(samples[i].toBits())
+        let base = i * 4
+        out[base] = UInt8(bits & 0xFF)
+        out[base + 1] = UInt8((bits >> 8) & 0xFF)
+        out[base + 2] = UInt8((bits >> 16) & 0xFF)
+        out[base + 3] = UInt8((bits >> 24) & 0xFF)
+        i += 1
+    }
+    out
+}
 
 private func putAscii(out: Array<UInt8>, offset: Int64, s: String): Int64 {
     let bytes = s.toArray()

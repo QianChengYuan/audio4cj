@@ -426,6 +426,30 @@ class BugfixRegressionTest {
         }
         @Expect(bad.isClosed())
     }
+
+    /// wavBytes 的浮点模式：0.3.4 起支持 32 位 IEEE 浮点 WAV 写出，
+    /// 要求读回后逐位一致（不经数值转换），且 fmt 的 wFormatTag 为 3。
+    @TestCase
+    func wavFloat32RoundTripsExactly(): Unit {
+        let buffer = bugfixRamp(400, 2, 48000)
+        let bytes = wavBytes(buffer, bitsPerSample: 32, floatFormat: true)
+        // fmt 块从偏移 20 开始：wFormatTag(2) + channels(2) + sampleRate(4) + ...
+        @Expect(bytes[20], 3u8)
+        @Expect(bytes[21], 0u8)
+
+        let decoded = AudioFile.openBytes(bytes).readAll()
+        @Expect(decoded.sampleRate, 48000)
+        @Expect(decoded.channels, 2)
+        @Expect(decoded.frameCount, 400)
+        @Expect(decoded.samples.size, buffer.samples.size)
+        var bitsEqual = true
+        for (i in 0..buffer.samples.size) {
+            if (decoded.samples[i].toBits() != buffer.samples[i].toBits()) {
+                bitsEqual = false
+            }
+        }
+        @Expect(bitsEqual)
+    }
 }
 
 /// 回归用内存数据源：实现公开的 `AudioSource`，验证 openSource 与 openBytes

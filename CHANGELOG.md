@@ -53,6 +53,11 @@
   可挂在关闭钩子上。接口只要求 `read/seek/position/length/close` 五个方法，`seek` 必须
   支持任意定位（WAV 的 `INFO`、MP3 的 `audioStart`、FLAC 的 seektable 都会回读）。仓库内
   新增回归用例 `customAudioSourceMatchesOpenBytes`。
+- **WAV 32 位浮点写出**：`wavBytes` 新增 `floatFormat` 参数，为 `true` 时写出
+  `wFormatTag = 3` 的 IEEE 浮点 WAV（样本按位写出，不做量化/钳位），读侧原本就支持
+  浮点 WAV，现在写出与读回逐位一致。回归用例 `wavFloat32RoundTripsExactly` 锁死
+  「fmt 标签为 3、读回逐位相同」。整型与浮点共用同一套头部校验（采样率/声道/块对齐
+  越界均抛 `Audio4CjException`）。
 
 ## 0.3.3
 
@@ -144,7 +149,7 @@ ID3v2.4 帧格式标志（数据长度指示/压缩/加密）未跳过；`hasNoS
   与 seek 口径、Ogg-FLAC 时长、旧 ID3v2 声明长度过大时写标签保留音频、
   MP3 IS 帧不越界崩溃、PcmStats 非有限样本、FrameStream 取消/关闭语义、
   截断 FLAC 抛异常。
-- 仓库侧全量 `cjpm test`：**364 / 364** 通过，`SKIPPED = 0`（2026-12-03，SDK 1.2.0）。
+- 仓库侧全量 `cjpm test`：**365 / 365** 通过，`SKIPPED = 0`（2026-12-03，SDK 1.2.0）。
 
 ## 0.3.2
 

@@ -232,10 +232,10 @@ let v = if (raw > 32767) { raw - 65536 } else { raw }
 ## 五、WAV 打包
 
 ```cangjie
-public func wavBytes(buffer: AudioBuffer, bitsPerSample!: Int64 = 16): Array<UInt8>
+public func wavBytes(buffer: AudioBuffer, bitsPerSample!: Int64 = 16, floatFormat!: Bool = false): Array<UInt8>
 ```
 
-把一个音频缓冲打包成**内存中的 WAV**（PCM 整型）。这是本库的「写出方向」：
+把一个音频缓冲打包成**内存中的 WAV**（PCM 整型或 IEEE 浮点）。这是本库的「写出方向」：
 
 | 用途 | 说明 |
 |---|---|
@@ -246,7 +246,8 @@ public func wavBytes(buffer: AudioBuffer, bitsPerSample!: Int64 = 16): Array<UIn
 | 参数 | 说明 |
 |---|---|
 | `buffer` | 采样率与声道数取自它；**不做重采样与声道变换**（本库不统一采样率） |
-| `bitsPerSample` | 8 / 16 / 24 / 32，缺省 **16**（最通用的交换格式；交给系统播放时比 32 位浮点更少踩驱动差异） |
+| `bitsPerSample` | 整型 8 / 16 / 24 / 32，缺省 **16**（最通用的交换格式；交给系统播放时比 32 位浮点更少踩驱动差异） |
+| `floatFormat` | 为 `true` 时写出 **32 位 IEEE 浮点** WAV（`wFormatTag = 3`，样本按位写出、不做数值量化），此时 `bitsPerSample` 只能是 32；缺省 `false` |
 
 **抛出**：`Audio4CjException` —— 位深不受支持、声道数非正、数据区超过 WAV 的 32 位长度上限（约 4 GiB）。
 
