@@ -252,6 +252,9 @@ private func oggBuildPages(
     var seq: Int64 = 0
     var laces = ArrayList<UInt8>()
     var body = ArrayList<UInt8>()
+    // 上一页是否在包中途结束（末段为 255 表示包未结束）。下一页必须带
+    // CONTINUED(0x01)，否则严格解析器会把跨页包当成新包的开头。
+    var pageContinues = false
 
     for (packet in packets) {
         let plen = Int64(packet.size)
@@ -267,12 +270,16 @@ private func oggBuildPages(
                 remaining
             }
             if (Int64(laces.size) >= 255 || Int64(body.size) + seg > OGG_MAX_PAGE_BODY) {
-                let htype = if (result.size == 0 && bos) {
+                var htype = if (result.size == 0 && bos) {
                     0x02u8
                 } else {
                     0x00u8
                 }
+                if (pageContinues) {
+                    htype = htype | 0x01u8
+                }
                 result.add(oggEmitPage(serial, seq, htype, laces, body))
+                pageContinues = true
                 seq += 1
                 laces = ArrayList<UInt8>()
                 body = ArrayList<UInt8>()
@@ -291,10 +298,13 @@ private func oggBuildPages(
         }
     }
     if (laces.size > 0) {
-        let htype = if (result.size == 0 && bos) {
+        var htype = if (result.size == 0 && bos) {
             0x02u8
         } else {
             0x00u8
+        }
+        if (pageContinues) {
+            htype = htype | 0x01u8
         }
         result.add(oggEmitPage(serial, seq, htype, laces, body))
     }
@@ -353,7 +363,10 @@ protected func writeOggVorbisTagsToFile(path: String, tag: Tag): Unit {
     // 没有音频页（只有头部）时，末页补 EOS
     let hasAudio = audioStartPage < pages.size
     if (!hasAudio && newHeaderPages.size > 0) {
-        oggSetHtype(newHeaderPages[newHeaderPages.size - 1], 0x04u8)
+        // 没有音频页的退化文件：末页兼作 EOS，但必须保留 BOS 位
+        //（直接写 0x04 会把唯一页的 BOS 覆盖掉，整文件变非法）。
+        let last = newHeaderPages[newHeaderPages.size - 1]
+        oggSetHtype(last, last[5] | 0x04u8)
     }
     for (page in newHeaderPages) {
         for (b in page) {

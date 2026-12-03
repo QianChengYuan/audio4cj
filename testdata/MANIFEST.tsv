@@ -27,6 +27,14 @@ mp4/aac_mp4_tagged.m4a	mp4
 mp4/mp4_cover.m4a	mp4	
 mp4/mp4_tagged_faststart.m4a	mp4	
 mp4/mp4_tagged_full.m4a	mp4	
+mp4/aac_s16_44100_stereo.m4a	mp4	
+mp4/alac_s16_44100_stereo.m4a	mp4	
+mp4/alac_6ch_tone.m4a	mp4	
+mp4/alac_96k_stereo.m4a	mp4	
+mp4/alac_video_track_first.m4a	mp4	
+mp4/alac_stco_before_stsz.m4a	mp4	
+mp4/alac_quicktime_wave.mov	mp4	
+mp4/alac_verbatim.m4a	mp4	
 ogg/ogg_flac.oga	ogg	flac
 ogg/ogg_flac_tagged.oga	ogg	flac
 ogg/ogg_opus_32k.opus	ogg	opus
@@ -57,3 +65,6 @@ wav/wav_s32_44100_mono.wav	wav
 wav/wav_s32_44100_stereo.wav	wav	
 wav/wav_u8_44100_mono.wav	wav	
 ogg/vorbis_chained.ogg	ogg	vorbis
+ogg/vorbis_multiplexed.ogg	ogg	vorbis	# 合成件：q4 + 并行逻辑流的 BOS/数据页（音视频复用形态）
+ogg/vorbis_missing_eos.ogg	ogg	vorbis	# 合成件：链式拼接但首段末页缺 EOS 位
+ogg/vorbis_header_only.ogg	ogg	vorbis	# 合成件：仅 3 个头部包、无音频页（退化边界）

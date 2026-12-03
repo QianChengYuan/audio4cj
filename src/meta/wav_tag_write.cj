@@ -4,6 +4,8 @@
  * 只重写 `LIST`（类型 `INFO`）这一个元数据块，其余 RIFF 块（`fmt `、`data`、
  * 未知块）逐位保留；新的 `LIST` 块插在 `data` 之前，没有 `data` 时追加到末尾。
  * RIFF 文件长度字段随之重算，块体仍按 RIFF 规则维持偶数字节。
+ * RF64 源文件（data 长度用 0xFFFFFFFF 哨兵 + ds64 记录真实长度）也支持：
+ * 写标签后会输出等价的标准 RIFF（文件仍小于 4 GiB 的前提下）。
  *
  * 之所以只重写这一个块：`data` 块里是原始采样，任何重排都可能改变播放时长
  * 或破坏别的工具的偏移假设；`LIST/INFO` 是纯粹的文本元数据，可以被安全替换。
@@ -117,15 +119,33 @@ private func wavBuildInfoBody(tag: Tag): Array<UInt8> {
 ///
 /// 任何块声明长度越过文件末尾都直接拒绝 —— 写标签必须保证音频数据不被误删。
 private func wavScanChunks(data: Array<UInt8>, path: String): ArrayList<WavChunk> {
-    if (data.size < 12 || !matchAsciiAt(data, 0, "RIFF") || !matchAsciiAt(data, 8, "WAVE")) {
-        throw Audio4CjException("不是合法的 RIFF/WAVE 文件，无法写入 INFO 标签：${path}")
+    let isRf64 = matchAsciiAt(data, 0, "RF64")
+    if (data.size < 12 || !(isRf64 || matchAsciiAt(data, 0, "RIFF")) || !matchAsciiAt(data, 8, "WAVE")) {
+        throw Audio4CjException("不是合法的 RIFF/RF64/WAVE 文件，无法写入 INFO 标签：${path}")
+    }
+    // RF64 的 data 块长度是 0xFFFFFFFF 哨兵，真实长度在 ds64 里（必须是第一个块）。
+    var realDataSize: Int64 = -1
+    if (isRf64) {
+        if (data.size >= 48 && matchAsciiAt(data, 12, "ds64") && Int64(readUInt32LE(data, 16)) >= 28) {
+            let lo = Int64(readUInt32LE(data, 20))
+            let hi = Int64(readUInt32LE(data, 24))
+            if (hi <= 0x7FFFFFFF) {
+                realDataSize = (hi << 32) | lo
+            }
+        }
+        if (realDataSize < 0) {
+            throw Audio4CjException("RF64 文件缺少可用的 ds64 头，无法定位音频数据：${path}")
+        }
     }
 
     let chunks = ArrayList<WavChunk>()
     var offset: Int64 = 12
     while (offset + 8 <= data.size) {
         let id = decodeLatin1(safeSlice(data, offset, 4))
-        let size = Int64(readUInt32LE(data, offset + 4))
+        var size = Int64(readUInt32LE(data, offset + 4))
+        if (size == 0xFFFFFFFF && id == "data") {
+            size = realDataSize
+        }
         let bodyStart = offset + 8
         if (size < 0 || bodyStart + size > data.size) {
             throw Audio4CjException("WAV 块 ${id} 声明长度超出文件，拒绝写入以免损坏音频：${path}")
@@ -180,6 +200,11 @@ protected func writeWavInfoTagsToFile(path: String, tag: Tag): Unit {
     for (chunk in chunks) {
         // 旧的 LIST/INFO 丢弃，由新块替换
         if (chunk.id == "LIST" && chunk.bodyLen >= 4 && matchAsciiAt(data, chunk.bodyStart, "INFO")) {
+            continue
+        }
+        // RF64 源在这里统一改写成 RIFF（我们只支持写 < 4 GiB 的文件，
+        // 且读入内存本身就限制了这个上限），ds64 不再需要。
+        if (chunk.id == "ds64") {
             continue
         }
         if (!infoWritten && chunk.id == "data" && infoBody.size > 4) {

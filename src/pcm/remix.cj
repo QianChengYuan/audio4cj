@@ -78,21 +78,23 @@ public func remixChannels(buffer: AudioBuffer, targetChannels: Int64): AudioBuff
     }
 
     if (targetChannels == 2 && src > 2) {
-        // 下混到立体声：前左/前右 1.0，中置与环绕 0.707，LFE 丢弃
+        // 下混到立体声：前左/前右 1.0，中置与环绕 0.707，LFE 丢弃。
+        // 布局按本文件头部的表：4ch 是 [FL,FR,BL,BR]，没有中置；
+        // 6/7/8ch 的 LFE 在索引 3，环绕从索引 4 开始（7ch 的 4/5/6 都是环绕）。
         let lfeIndex = lfeChannelIndex(src)
-        let hasCenter = src >= 3
+        let hasCenter = src == 3 || src == 5 || src >= 6
         var gain = 1.0
         if (hasCenter) {
             gain += 0.707
         }
-        let surroundCount = surroundChannelCount(src)
-        gain += 0.707 * Float64(surroundCount)
-        let scale = 1.0 / gain
         let firstSurround = if (hasCenter) {
-            3
+            if (lfeIndex >= 0) { 4 } else { 3 }
         } else {
             2
         }
+        let surroundCount = src - firstSurround
+        gain += 0.707 * Float64(surroundCount)
+        let scale = 1.0 / gain
         var f: Int64 = 0
         while (f < frames) {
             var l = Float64(srcSamples[f * src])
@@ -200,7 +202,8 @@ public func remixFromVorbisOrder(buffer: AudioBuffer): AudioBuffer {
 
 /// LFE 声道的下标（按 WAV 顺序约定）；没有 LFE 时返回 -1。
 private func lfeChannelIndex(channels: Int64): Int64 {
-    if (channels == 6 || channels == 8) {
+    // 6.1/7.1 与 5.1 一样把 LFE 放在第 4 个声道（索引 3）；4ch 无 LFE。
+    if (channels >= 6) {
         3
     } else {
         -1
@@ -209,10 +212,20 @@ private func lfeChannelIndex(channels: Int64): Int64 {
 
 /// 环绕声道个数（WAV 顺序约定）：4ch 有 2 个、5ch 有 2 个、6ch 有 2 个、8ch 有 4 个。
 private func surroundChannelCount(channels: Int64): Int64 {
-    match (channels) {
-        case 4 | 5 | 6 => 2
-        case 8 => 4
-        case _ => 0
+    // 与 remixChannels 的下混分支保持一致：4ch 的 2 个后置、5ch 的 2 个环绕、
+    // 6ch 的 2 个环绕、7ch 的 3 个、8ch 的 4 个。
+    if (channels == 4) {
+        2
+    } else if (channels == 5) {
+        2
+    } else if (channels == 6) {
+        2
+    } else if (channels == 7) {
+        3
+    } else if (channels >= 8) {
+        4
+    } else {
+        0
     }
 }
 

@@ -386,6 +386,118 @@ class BugfixRegressionTest {
         }
         @Expect(all.samples.size, firstPcm.samples.size + secondPcm.samples.size)
     }
+
+    /// 缺陷 15：多路复用 Ogg（音视频复用 / Skeleton 这类并行 BOS）曾被按
+    /// 「每个 BOS 开新段」误判成链式流：第一段在第二个 BOS 处结算出 0 帧，
+    /// 时长又累加了别的逻辑流的 granule，最终 `readAll` 一帧都不出。
+    /// 分段只能按「上一段 EOS 后的第一个 BOS」推进。
+    @TestCase
+    func multiplexedOggDecodesFirstStream(): Unit {
+        let f = AudioFile.open("testdata/ogg/vorbis_multiplexed.ogg")
+        try {
+            let info = f.info()
+            @Expect(info.totalFrames, 44100)
+            @Expect(f.readAll().frameCount, 44100)
+        } finally {
+            f.close()
+        }
+    }
+
+    /// 缺陷 16：链式 Ogg 的 seek 路径在循环外缓存了解码内核，
+    /// 跨段后仍用旧内核解新流——帧数对、但 PCM 全错（实测 maxdiff 0.176）。
+    @TestCase
+    func chainedOggSeekIntoSecondStreamMatchesFullDecode(): Unit {
+        let all = AudioFile.open("testdata/ogg/vorbis_chained.ogg").readAll()
+        let f = AudioFile.open("testdata/ogg/vorbis_chained.ogg")
+        try {
+            let landed = f.seekTo(1100)
+            let got = f.readFrames(1000)
+            let startFrame = landed * 44100 / 1000
+            @Expect(got.frameCount, 1000)
+            @Expect(startFrame + 1000 <= all.frameCount, true)
+            var i: Int64 = 0
+            var maxDiff = 0.0
+            while (i < got.samples.size) {
+                let d = Float64(got.samples[i]) - Float64(all.samples[startFrame * 2 + i])
+                let ad = if (d < 0.0) {
+                    -d
+                } else {
+                    d
+                }
+                if (ad > maxDiff) {
+                    maxDiff = ad
+                }
+                i += 1
+            }
+            @Expect(maxDiff < 1e-6, true)
+        } finally {
+            f.close()
+        }
+    }
+
+    /// 缺陷 17：首段末页缺 EOS 的链式文件，时长按 BOS 分段会把第二段算进
+    /// totalFrames，但解码换流只认 EOS → 报 2 s 却只出 1 s。两者必须一致。
+    @TestCase
+    func chainedOggWithoutEosStaysConsistent(): Unit {
+        let f = AudioFile.open("testdata/ogg/vorbis_missing_eos.ogg")
+        try {
+            let info = f.info()
+            let all = f.readAll()
+            @Expect(info.totalFrames, all.frameCount)
+            @Expect(all.frameCount, 44100)
+        } finally {
+            f.close()
+        }
+    }
+
+    /// 缺陷 18：comment 超过约 60 KB 时会跨页；重写头部页时若不给后续页
+    /// 打 CONTINUED(0x01)，写出的文件连本库自己都打不开。
+    @TestCase
+    func largeCommentAcrossPagesStaysReadable(): Unit {
+        let path = testTmpPath("a4cj_ogg_bigcomment.ogg")
+        File.writeTo(path, bugfixReadAllBytes("testdata/ogg/ogg_vorbis_q4.ogg"))
+        let sb = StringBuilder()
+        var i: Int64 = 0
+        while (i < 70000) {
+            sb.append("x")
+            i += 1
+        }
+        let t = Tag()
+        t.title = "大注释"
+        t.comment = sb.toString()
+        AudioFile.writeTags(path, t)
+
+        let back = AudioFile.readTags(path)
+        @Expect(back.title.getOrThrow(), "大注释")
+        @Expect(back.comment.getOrThrow().size, 70000)
+        let f = AudioFile.open(path)
+        try {
+            @Expect(f.info().totalFrames, 44100)
+            @Expect(f.readAll().frameCount, 44100)
+        } finally {
+            f.close()
+        }
+    }
+
+    /// 缺陷 19：只有头部页、没有音频页的退化文件写标签时，末页补 EOS
+    /// 曾直接覆盖 htype=0x04，把唯一的 BOS 位覆盖掉，写出的文件非法。
+    @TestCase
+    func headerOnlyOggKeepsBosAfterTagWrite(): Unit {
+        let path = testTmpPath("a4cj_ogg_header_only.ogg")
+        File.writeTo(path, bugfixReadAllBytes("testdata/ogg/vorbis_header_only.ogg"))
+        let t = Tag()
+        t.title = "只有头部"
+        AudioFile.writeTags(path, t)
+        let back = AudioFile.readTags(path)
+        @Expect(back.title.getOrThrow(), "只有头部")
+        let f = AudioFile.open(path)
+        try {
+            @Expect(f.info().totalFrames, 0)
+            @Expect(f.readAll().frameCount, 0)
+        } finally {
+            f.close()
+        }
+    }
     /// 缺陷 14：库只提供 open(path) 与 openBytes——网络流、加密文件、数据库大字段
     /// 等来源要么先落盘、要么整体读进内存。0.3.4 增加公开的 `AudioSource`
     /// 扩展点后，自定义来源必须与 openBytes 走同一条解码路径（逐样本一致），

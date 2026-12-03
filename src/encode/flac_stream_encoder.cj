@@ -44,6 +44,8 @@ public class FlacStreamEncoder {
     private let _negMax: Float64
     private var _pending: ArrayList<Float32> = ArrayList<Float32>()
     private var _frameIndex: Int64 = 0
+    /// 已真正编码进 FLAC 帧的样本帧数（不含仍在 pending 缓冲里的样本）。
+    private var _encodedFrames: Int64 = 0
     private var _headerWritten: Bool = false
     private var _finished: Bool = false
 
@@ -96,7 +98,7 @@ public class FlacStreamEncoder {
     /// 已产出的音频帧数（不含仍在内部缓冲、不足一帧的样本）。
     public prop framesWritten: Int64 {
         get() {
-            _frameIndex * FLAC_BLOCK_FRAMES - _pending.size / _channels
+            _encodedFrames
         }
     }
 
@@ -203,6 +205,7 @@ public class FlacStreamEncoder {
         spec.channels = _channels
         spec.sampleRate = _sampleRate
         spec.frameIndex = _frameIndex
+        _encodedFrames += framesInBlock
         for (b in encodeFrame(spec)) {
             out.add(b)
         }

@@ -81,8 +81,9 @@ public static func open(path: String): AudioFile
 | `mp3` | **纯仓颉**（解码内核见 `src/format/mp3_*.cj`：帧同步 → Huffman → 反量化 → IMDCT → 多相合成滤波） | 恒为 `32`（表示输出为 float32，而非 32 位整数 PCM） |
 | `ogg` + `flac` | **纯仓颉**（`PureFlacKernel` + `OggFlacByteSource`）—— Ogg 容器先被重建成一条与原生 FLAC 逐字节等同的流（页体重组 + 页 CRC-32 校验），再交给同一套解码逻辑 | `STREAMINFO` 中的真实位深 |
 | `ogg` + `vorbis` | **纯仓颉**（解码内核见 `src/format/vorbis_*.cj`：码本/Huffman → floor1 → residue → IMDCT → 重叠相加） | 恒为 `32`（表示输出为 float32，而非 32 位整数 PCM） |
+| `mp4` + `alac` | **纯仓颉**（`src/format/mp4_track.cj` 解析 `stsd`/`stsz`/`stsc`/`stco`，`src/format/alac_decoder.cj` 解帧：rice 残差 → LPC 预测 → 立体声去相关）。`moov` 在文件头或文件尾都可定位；分片 MP4（`moof`）与 MP4 内 AAC/MP3 显式拒绝 | 恒为 `32`（输出 float32） |
 
-其余 Ogg 子编码（`opus` / `speex`）与 `aac` / `mp4` 仍抛 `FormatNotSupportedException`，
+其余 Ogg 子编码（`opus` / `speex`）、裸 `aac`（ADTS）与 MP4 内的 AAC/MP3 轨道仍抛 `FormatNotSupportedException`，
 但异常信息会写明**具体的子编码**（如 `ogg/opus`），而不是笼统的"不支持"；这些容器的**标签**多数可用
 [`readTags`](#312-readtags静态m3-新增) 读取。
 
@@ -470,7 +471,8 @@ main() {
 
 > **为什么 `extra` 不写**：它的键格式在各标签体系间有歧义（裸帧 ID、`TXXX:` 前缀、`APE:` 前缀、
 > Vorbis 的自由键名……），盲目回写会写出无法可靠归属的字段。安全子集原则：不确定的部分宁可丢弃也不写错。
-> WAV / OGG / MP4 的写入尚未实现，调用即抛 `FormatNotSupportedException`。
+> WAV、Ogg Vorbis 与 MP4/M4A 的写入均已实现（0.3.4）：WAV 写 `LIST/INFO`、Ogg 写 Vorbis comment、
+> MP4 写 `ilst`；Ogg-FLAC、Ogg/Opus 与分片 MP4 仍显式拒绝。
 
 ### 3.13 `format` 与 `tracks`（M6 新增）
 

@@ -82,8 +82,8 @@ public class AudioFile <: Resource {
     public static func open(path: String): AudioFile {
         let probe = detectFile(path)
 
-        if (!probe.supported) {
-            // 【为什么提示里要点出 readTags】部分容器（如 Ogg/Vorbis、MP4）虽然
+        // MP4 的解码支持由轨道内的编码决定（ALAC 可解、AAC 不可解），探测层不拦。
+        if (!probe.supported && probe.container != "mp4") {
             // 尚不能解码，但**标签是可读的**（见 readTags）。只回一句"不支持"
             // 会让使用者以为整个文件都用不了。
             throw FormatNotSupportedException(
@@ -95,6 +95,13 @@ public class AudioFile <: Resource {
         // 把探测结果固化成值类型，随 AudioFile 一起保留 ——
         // 否则这份判定只用来选实现，使用者永远看不到它。
         let formatInfo = formatInfoOf(probe)
+
+        // MP4 的解码支持取决于**轨道内的编码**（ALAC 可解、AAC 不可解），
+        // 探测层只看容器无法判断，因此这里先交给 MP4 装配函数，由它按
+        // 采样条目的实际编码决定是解码还是抛出"编码级"的不支持错误。
+        if (probe.container == "mp4") {
+            return openMp4(path)
+        }
 
         match (probe.container) {
             case "wav" => assembleWav(WavFormatReader(path), path, formatInfo)
@@ -133,10 +140,10 @@ public class AudioFile <: Resource {
             PROBE_HEAD_SIZE
         }
         let probe = detectBytes(bytes[0..headLen])
-        if (!probe.supported) {
+        if (!probe.supported && probe.container != "mp4") {
             throw FormatNotSupportedException(
                 "不支持的音频格式：${formatLabel(probe)}（${probe.mimeType}）。" +
-                    "当前可解码 WAV / FLAC / MP3，以及 Ogg 封装的 FLAC / Vorbis；" +
+                    "当前可解码 WAV / FLAC / MP3、Ogg 封装的 FLAC / Vorbis 与 MP4 内的 ALAC；" +
                     "其余容器可能仍可用 AudioFile.readTags 读取标签。")
         }
 
@@ -148,6 +155,11 @@ public class AudioFile <: Resource {
             case "wav" => assembleWav(WavFormatReader(MemoryByteSource(bytes), "<memory:wav>"), "<memory:wav>",
                 formatInfoOf(probe))
             case "flac" => openFlac(MemoryByteSource(bytes), "<memory:flac>", formatInfoOf(probe))
+            case "mp4" => assembleMp4(
+                Mp4AlacFormatReader(MemoryByteSource(bytes), "<memory:mp4>"),
+                "<memory:mp4>",
+                FormatInfo("mp4", "alac", "mp4/alac", "audio/mp4")
+            )
             case "ogg" =>
                 // 与 open() 同理：容器级与编码级两道关卡分开（见 open 的注释）。
                 // FLAC 需要 OggFlacByteSource 把页体接成连续字节流；Vorbis 则由
@@ -286,6 +298,32 @@ public class AudioFile <: Resource {
                 reader.channels(),
                 reader.bitsPerSample(),
                 reader.totalFrames()
+            )
+            AudioFile(path, reader, decoder, formatInfo)
+        } catch (e: Exception) {
+            reader.close()
+            throw e
+        }
+    }
+
+    /// 以 MP4（ALAC）读取器 + 解码器装配 `AudioFile`。
+    ///
+    /// "MP4 是否可解"取决于轨道内的编码：ALAC 可解，AAC / MP3-in-MP4 尚不支持。
+    /// 编码判定在读取器构造里完成（解析 stsd 后按编码决定），这里只负责装配；
+    /// 不支持的编码会以带具体编码名的 FormatNotSupportedException 抛出。
+    private static func openMp4(path: String): AudioFile {
+        assembleMp4(Mp4AlacFormatReader(path), path, FormatInfo("mp4", "alac", "mp4/alac", "audio/mp4"))
+    }
+
+    /// 装配 MP4/ALAC 门面；装配链后半段抛异常时先关 reader。
+    private static func assembleMp4(reader: Mp4AlacFormatReader, path: String, formatInfo: FormatInfo): AudioFile {
+        try {
+            let info = reader.info()
+            let decoder = AlacPcmDecoder(
+                info.sampleRate,
+                info.channels,
+                info.bitDepth,
+                info.totalFrames
             )
             AudioFile(path, reader, decoder, formatInfo)
         } catch (e: Exception) {

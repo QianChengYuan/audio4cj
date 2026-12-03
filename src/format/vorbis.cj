@@ -292,20 +292,39 @@ protected class VorbisFormatReader <: FormatReader {
             -1
         }
 
-        let core = decoderCore()
+        // 注意：不能用循环外的 core。链式 Ogg 在这里可能跨段，
+        // tryNextChainedStream() 会重建 _core，继续用旧实例解新流的包
+        // 会得到错位 PCM（首块帧数错、整段少帧且逐样本都不同）。
         while (_framesDelivered < targetFrame && !_streamEnded) {
             match (nextRawPacket()) {
-                case Some(raw) => match (core.decodePacket(raw)) {
+                case Some(raw) => match (decoderCore().decodePacket(raw)) {
                     case Some(chunk) =>
+                        // 段边界裁剪：granule 之外的那一小截是编码器 overlap 尾巴，
+                        // 不是可交付音频。若把整块都计入 _framesDelivered，越过段尾
+                        // 后 tryNextChainedStream() 的 keep = (end - delivered)*ch
+                        // 会变成负数，把下一段的真实帧也清掉（seek 后整段错位）。
+                        let segLimit = if (_segmentEndFrames >= 0) {
+                            _segmentEndFrames
+                        } else {
+                            _totalFrames
+                        }
+                        var chunkFrames = chunk.frames
+                        if (segLimit >= 0 && _framesDelivered + chunkFrames > segLimit) {
+                            chunkFrames = segLimit - _framesDelivered
+                            if (chunkFrames < 0) {
+                                chunkFrames = 0
+                            }
+                        }
                         let need = targetFrame - _framesDelivered
-                        if (chunk.frames <= need) {
-                            _framesDelivered += chunk.frames
+                        if (chunkFrames <= need) {
+                            _framesDelivered += chunkFrames
                         } else {
                             // 目标落在块中间：把剩余样本留到 _pendingPcm，
                             // 下一次 nextPacket 从 targetFrame 继续交付。
                             let rest = ArrayList<Float32>()
                             var idx = need * _channels
-                            while (idx < chunk.samples.size) {
+                            let end = chunkFrames * _channels
+                            while (idx < end) {
                                 rest.add(chunk.samples[idx])
                                 idx += 1
                             }
@@ -438,6 +457,7 @@ protected class VorbisFormatReader <: FormatReader {
         var streams: Int64 = 0
         var segSerial: Int64 = -1
         var segLast: Int64 = -1
+        var segEnded = false
         let ends = ArrayList<Int64>()
         while (true) {
             let head = readFully(VORBIS_OGG_HEADER_SIZE)
@@ -454,6 +474,8 @@ protected class VorbisFormatReader <: FormatReader {
             let serial = Int64(readUInt32LE(h, 14))
             let htype = h[5]
             let granule = readGranule(h)
+            let isBos = (htype & VORBIS_OGG_HTYPE_BOS) != 0
+            let isEos = (htype & VORBIS_OGG_HTYPE_EOS) != 0
             let segCount = Int64(h[26])
             let table = match (readFully(segCount)) {
                 case Some(t) => t
@@ -468,19 +490,31 @@ protected class VorbisFormatReader <: FormatReader {
             if (firstSerial < 0) {
                 firstSerial = serial
             }
-            if ((htype & VORBIS_OGG_HTYPE_BOS) != 0) {
-                // 新逻辑流开始：结算上一段（其末 granule 即该段 PCM 帧数）。
-                if (segSerial >= 0) {
-                    if (segLast >= 0) {
-                        total += segLast
-                    }
-                    ends.add(total)
-                    streams += 1
-                }
+            if (isBos && segSerial < 0) {
                 segSerial = serial
                 segLast = -1
-            } else if (serial == segSerial && granule >= 0) {
-                segLast = granule
+                segEnded = false
+            } else if (isBos && segEnded) {
+                // 上一段已 EOS，这个 BOS 才是真正的链式下一段。
+                if (segLast >= 0) {
+                    total += segLast
+                }
+                ends.add(total)
+                streams += 1
+                segSerial = serial
+                segLast = -1
+                segEnded = false
+            }
+            // 其余 BOS（上一段未结束时出现）属于同一文件里的并行复用流
+            // （音视频复用、Skeleton 等），不参与分段：只解第一段，
+            // 但也不能把它的 granule 计入时长。
+            if (serial == segSerial && !isBos) {
+                if (granule >= 0) {
+                    segLast = granule
+                }
+                if (isEos) {
+                    segEnded = true
+                }
             }
             if (bodyLen > 0) {
                 _src.skip(bodyLen)

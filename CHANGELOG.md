@@ -19,6 +19,14 @@
 
 ### 新增
 
+- **MP4/M4A ALAC 解码**：`AudioFile.open("*.m4a")` 现在能解 **Apple Lossless（ALAC）**。
+  `src/format/mp4_track.cj` 定位 `moov`（文件头/文件尾皆可）并解析
+  `stsd`（ALAC cookie）→ `stsz` → `stsc` → `stco/co64`，得到逐包偏移与大小；
+  `src/format/alac_decoder.cj` 按帧解码（rice 残差 + LPC 预测 + 立体声去相关），
+  输出 f32 交错 PCM。`seekTo` 精确到样本（帧可独立解码，帧内偏移在下一次读取时裁掉）。
+  MP4 内的 AAC/MP3 轨道与分片 MP4（`moof`）显式拒绝。回归用例 `AlacDecodeTest`
+  锁死「信息正确、PCM 与源 WAV 逐样本一致（44100 帧全等）、样本级 seek、
+  AAC 拒绝时报告 codec 名、截断采样表报损坏」。
 - **链式 Ogg（多逻辑流）支持**：`oggcat` 等工具把多条 Vorbis 逻辑流首尾拼进同一个 `.ogg`
   文件时，旧版本只解第一条流、后半段**静默丢失**。现在按段续解：第 N 条流 EOS 后
   继续找下一条 BOS、重建解码内核，总帧数取各段 granule 之和；段边界按 granule 裁剪，
@@ -87,6 +95,34 @@
   `AudioFile.openRecorder`。回归用例 `WavStreamWriterTest` 锁死「RIFF/RF64 输出与
   `wavBytes` 逐字节一致、`ds64` 三个 64 位字段、本库读回、采样率不一致/关闭后写入/`abort`
   清理」。外部验证：ffprobe 正确报 `pcm_s16le / 48000 Hz / mono`，ffmpeg 解码 4096 帧。
+
+### 修复（2026-12-04 全量评审轮）
+
+- **PCM 声道变换**：4 声道下混到立体声时中置声道被当成 LFE 丢弃（严重音频错误），7 声道
+  下混还可能削波；5.1 → 1 声道与 7.x → 2 声道的增益口径也在本轮统一。上混的文档描述与
+  实现一致化（1 → N 复制、2 → N 前左/前右进左右、环绕与 LFE 置零）。
+- **重采样**：下采样只按 8 抽头算抗混叠，192 kHz → 8 kHz 的过渡带衰减只有 -4.7 dB；
+  现在半宽随 1/ratio 加宽并按 1024 上限裁剪，`Fast/Balanced/Best` 三档语义不变。
+- **WAV / RF64**：RF64 的 `data` 块长度是哨兵 `0xFFFFFFFF`，旧读取逻辑用局部长度而不是
+  文件剩余长度推进，导致 `data` 之后的 chunk（`LIST/INFO`、`ds64` 等）不可达；
+  `wav_tag_write` 不认 RF64 头；`WavStreamWriter` 的半帧写入、越界检查与 `open` 失败时
+  的半成品清理。
+- **元数据**：`FlacStreamEncoder` 的 STREAMINFO min/max 与 `framesWritten` 统计口径；
+  `mp4` 写标签时保留未知 `ilst` 项（不再被整段丢弃）；MP4 只读代码里 `co64` 的死分支。
+- **Ogg**：链式文件的 `seekTo` 在跨段后仍用旧解码内核（PCM 全错）；多路复用 Ogg
+  （音视频复用 / Skeleton 的并行 BOS）被按「每个 BOS 开新段」误判成链式，整条音轨解出
+  0 帧；comment 超过约 60 KB 跨页时重写头部页漏写 CONTINUED 标志（写出的文件本库自己
+  打不开）；首段缺 EOS 的链式文件报 2 s 却只出 1 s；只有头部页的退化文件写标签会把唯一
+  的 BOS 覆盖成 EOS。
+- **ALAC**：MP4 里视频轨排在音频轨之前时按视频轨的 `stsd` 解析（文件打不开）；
+  QuickTime 把 ALAC cookie 包在 `wave` 里时读不到（`.mov` 报帧长为 0）；`stsz` 上界误用
+  `stco` 偏移（`stco` 在 `stsz` 前的合法文件被拒）；ffmpeg `-compression_level 0` 的
+  verbatim ALAC 因 rice 参数为 0 被拒；`stsz` 的 sample count 无上限（畸形文件可让分配
+  爆掉）；位深/声道改用 cookie 值；`moov` 探测对尾部短 box 误报；加密采样条目
+  （`enca`/`encv`）改为显式拒绝而不是当明文解。
+- 回归覆盖：`BugfixRegressionTest` 增补链式 seek、多路复用、缺 EOS、跨页 comment、
+  header-only 五个用例；`AlacDecodeTest` 增补视频轨在前、`stco` 前置、QuickTime `wave`、
+  verbatim 四个用例。全量 `cjpm test` **402 / 402**。
 
 ## 0.3.3
 
@@ -178,7 +214,7 @@ ID3v2.4 帧格式标志（数据长度指示/压缩/加密）未跳过；`hasNoS
   与 seek 口径、Ogg-FLAC 时长、旧 ID3v2 声明长度过大时写标签保留音频、
   MP3 IS 帧不越界崩溃、PcmStats 非有限样本、FrameStream 取消/关闭语义、
   截断 FLAC 抛异常。
-- 仓库侧全量 `cjpm test`：**385 / 385** 通过，`SKIPPED = 0`（2026-12-03，SDK 1.2.0）。
+- 仓库侧全量 `cjpm test`：**391 / 391** 通过，`SKIPPED = 0`（2026-12-03，SDK 1.2.0）。
 
 ## 0.3.2
 

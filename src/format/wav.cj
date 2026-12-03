@@ -318,6 +318,9 @@ protected class WavFormatReader <: FormatReader {
             if (size < 0) {
                 throw CorruptedFileException("chunk 长度非法（${_path}）")
             }
+            // 扫描推进量：RF64 的 data 块长度是 0xFFFFFFFF 哨兵，
+            // 真实长度在 ds64 里，遇到 data 后改用真实长度（后面覆盖）。
+            var advance = size
             let bodyOffset = offset + 8
 
             if (matchAsciiAt(ch, 0, "ds64")) {
@@ -369,6 +372,8 @@ protected class WavFormatReader <: FormatReader {
                         declared
                     }
                     dataSeen = true
+                    // 只按真实 data 长度跳过 PCM，否则大文件会把 PCM 当 chunk 头解析。
+                    advance = _dataSize
                 }
             } else if (matchAsciiAt(ch, 0, "LIST")) {
                 if (_infoBody.isNone()) {
@@ -383,7 +388,7 @@ protected class WavFormatReader <: FormatReader {
             }
 
             // 奇数长度后有 1 字节填充
-            offset = bodyOffset + size + (size % 2)
+            offset = bodyOffset + advance + (advance % 2)
 
             // chunk 链已越过文件末尾（尾部残缺的截断文件）：立即停止扫描。
             // 原 File 实现里 seek 越界是容许的（后续 read 返回 0 触发 break），

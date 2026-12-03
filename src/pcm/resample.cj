@@ -55,12 +55,11 @@ public func resample(buffer: AudioBuffer, targetSampleRate: Int64, quality!: Res
     }
 
     let ratio = Float64(targetSampleRate) / Float64(buffer.sampleRate)
-    let half: Int64 = match (quality) {
+    let baseHalf: Int64 = match (quality) {
         case Fast => 8
         case Balanced => 24
         case Best => 64
     }
-    let taps = half * 2
     // 截止频率：上采样时到源 Nyquist 的 90%，下采样时到目标 Nyquist 的 90%
     let qualityRatio = if (ratio < 1.0) {
         ratio
@@ -68,6 +67,18 @@ public func resample(buffer: AudioBuffer, targetSampleRate: Int64, quality!: Res
         1.0
     }
     let fc = 0.45 * qualityRatio
+    // 抗混叠：滤波器的过渡带必须按「源样本」计宽 1/ratio 倍。
+    // 半宽只看目标截止频率时的 8/24/64 是错的：192k→8k 时过渡带会落到
+    // 3.6 kHz 以上，4.5 kHz 之类的成分会以 -5 dB 直接折叠回来。
+    var half = Int64(Float64(baseHalf) / qualityRatio + 0.5)
+    if (half < baseHalf) {
+        half = baseHalf
+    }
+    // 上限避免极端比例（如 384k→8k）把相位表撑爆内存。
+    if (half > 1024) {
+        half = 1024
+    }
+    let taps = half * 2
     let beta = 8.0
     let table = buildKernelTable(half, taps, fc, beta)
 

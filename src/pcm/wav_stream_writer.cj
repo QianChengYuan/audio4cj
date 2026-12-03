@@ -96,7 +96,23 @@ public class WavStreamWriter {
         this._frameSize = frameSize
 
         let file = File(Path(path), Write)
-        file.write(buildHeader(0))
+        try {
+            file.write(buildHeader(0))
+        } catch (e: Exception) {
+            // 占位头写失败（磁盘满 / 目标不可写）时不能把半截文件留在磁盘上，
+            // 也不能继续持有句柄（Windows 下会锁住文件）。
+            try {
+                file.close()
+            } catch (e2: Exception) {
+                ()
+            }
+            try {
+                removeIfExists(Path(path))
+            } catch (e3: Exception) {
+                ()
+            }
+            throw Audio4CjException("WavStreamWriter 无法创建音频文件（${path}）：${e}")
+        }
         this._file = file
     }
 
@@ -153,13 +169,24 @@ public class WavStreamWriter {
         if (buffer.sampleCount == 0) {
             return 0
         }
+        // 半帧（样本数不是声道数的整数倍）写进去会让之后所有帧错位，
+        // 这种调用方错误必须显式报错，而不是静默产出跑调的 WAV。
+        if (buffer.samples.size % _channels != 0) {
+            throw Audio4CjException(
+                "WavStreamWriter: 块样本数 ${buffer.samples.size} 不是声道数 ${_channels} 的整数倍")
+        }
 
         let data = if (_floatFormat) {
             f32ToFloatBytes(buffer.samples)
         } else {
             f32ToPcm(buffer.samples, _bitsPerSample)
         }
-        if (!_rf64 && _dataBytes + data.size > WAV_MAX_DATA_BYTES) {
+        let afterPad = _dataBytes + data.size + if ((_dataBytes + data.size) % 2 != 0) {
+            1
+        } else {
+            0
+        }
+        if (!_rf64 && afterPad > WAV_MAX_DATA_BYTES) {
             throw Audio4CjException(
                 "WavStreamWriter: 数据区将超过 WAV 的 32 位长度上限（约 4 GiB）。" +
                     "请在打开时传 rf64: true 以使用 RF64 格式。")
@@ -185,13 +212,38 @@ public class WavStreamWriter {
             case Some(f) => f
             case None => throw Audio4CjException("WavStreamWriter: 内部文件未打开（${_path}）")
         }
-        // RIFF/RF64 都要求块体为偶数字节：奇数时补一个 0（长度字段不计填充）。
-        if (_dataBytes % 2 != 0) {
-            file.write([0u8])
+        // 回填前先把越界检查做完：否则 pad 已写、头部写失败，重试 finalize
+        // 会把 pad 写到偏移 0、覆盖 "RIFF"，或让 abort 删掉整段录音。
+        let padded = _dataBytes + if (_dataBytes % 2 != 0) {
+            1
+        } else {
+            0
         }
-        file.seek(SeekPosition.Begin(0))
-        file.write(buildHeader(_dataBytes))
-        file.close()
+        if (!_rf64 && (_headerBytes - 8 + padded) > 0xFFFFFFFF) {
+            throw Audio4CjException(
+                "WavStreamWriter: 回填头部时数据区（含填充字节）超过 WAV 的 32 位长度上限；" +
+                    "请在打开时传 rf64: true。")
+        }
+        let header = buildHeader(_dataBytes)
+        try {
+            // RIFF/RF64 都要求块体为偶数字节：奇数时补一个 0（长度字段不计填充）。
+            if (_dataBytes % 2 != 0) {
+                file.write([0u8])
+            }
+            file.seek(SeekPosition.Begin(0))
+            file.write(header)
+            file.close()
+        } catch (e: Exception) {
+            // 头已无法回填：关闭句柄避免泄漏，再按库契约上抛。
+            try {
+                file.close()
+            } catch (e2: Exception) {
+                ()
+            }
+            this._file = None
+            this._closed = true
+            throw Audio4CjException("WavStreamWriter 回填头部失败（${_path}）：${e}")
+        }
         this._file = None
         this._closed = true
         true
