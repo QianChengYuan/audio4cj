@@ -74,3 +74,4 @@ aiff/aiff_s24_44100_stereo.aiff	aiff		# ffmpeg 从 wav_s24_44100_stereo.wav 转�
 aiff/aiff_s8_44100_mono.aiff	aiff		# ffmpeg 从 wav_u8_44100_mono.wav 转码（pcm_s8）
 aiff/aifc_sowt_44100_stereo.aifc	aifc		# ffmpeg 转码（pcm_s16le → sowt）
 aiff/aifc_f32_44100_stereo.aifc	aifc		# ffmpeg 转码（pcm_f32be → fl32）
+aiff/aiff_text_chunks_only.aiff	aiff		# 由 aifc_sowt 插入 NAME/AUTH/ANNO/(c) 文本块（无 ID3），用于标签读取兼容回归

@@ -517,6 +517,8 @@ public class AudioFile <: Resource {
             case "wav" => readWavTags(path)
             case "ogg" => readOggTagsFromFile(path)
             case "mp4" => readMp4TagsFromFile(path)
+            case "aiff" => readAiffTagsFromFile(path)
+            case "aifc" => readAiffTagsFromFile(path)
             case "unknown" => throw FormatNotSupportedException("无法识别的文件格式，无法读取标签：${path}")
             case other => throw FormatNotSupportedException("容器 ${other} 的标签读取尚未实现：${path}")
         }
@@ -540,6 +542,7 @@ public class AudioFile <: Resource {
     ///   - MP3 → ID3v2.3（v0.2.0 起）
     ///   - FLAC → Vorbis comment（v0.2.0 起）
     ///   - Ogg Vorbis → Vorbis comment（0.3.4 起；只重写头部页，音频页逐位保留）
+    ///   - AIFF/AIFC → `ID3 ` 块（0.3.4 起；`SSND` 音频块逐位保留）
     ///
     /// 抛出：
     ///   - 文件不存在 / 无权限 → `std.fs` 的 `FSException`
@@ -557,9 +560,11 @@ public class AudioFile <: Resource {
             writeWavInfoTagsToFile(path, tag)
         } else if (probe.container == "mp4") {
             writeMp4TagsToFile(path, tag)
+        } else if (probe.container == "aiff" || probe.container == "aifc") {
+            writeAiffTagsToFile(path, tag)
         } else {
             throw FormatNotSupportedException(
-                "标签写入目前仅支持 MP3（ID3v2.3）、FLAC、Ogg Vorbis、WAV（LIST/INFO）与 MP4（ilst）安全子集：${formatLabel(probe)}（${path}）")
+                "标签写入目前仅支持 MP3（ID3v2.3）、FLAC、Ogg Vorbis、WAV（LIST/INFO）、MP4（ilst）与 AIFF/AIFC（ID3 块）安全子集：${formatLabel(probe)}（${path}）")
         }
     }
 

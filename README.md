@@ -34,8 +34,8 @@
 | 能力 | 当前支持 | 入口 |
 |---|---|---|
 | **解码** | WAV（整型 8/16/24/32 位 + **32 位浮点**）、AIFF/AIFC（大端整型 8/16/24/32 位，AIFC 另支持 `sowt` 小端与 `fl32` 浮点）、FLAC、Ogg 封装的 FLAC、MP3（Layer III）、Ogg Vorbis（含**链式多逻辑流**：采样率/声道一致的多段文件按顺序续解）、**MP4/M4A 封装的 ALAC 与 MP3**（0.3.4 起） | `AudioFile.open` / `openBytes` / `openSource` |
-| **标签读取** | MP3（ID3v1/v2.2/2.3/2.4 + APEv2 尾标签）、FLAC（Vorbis comment + `PICTURE`）、WAV（`LIST/INFO`）、OGG（Vorbis / Opus / FLAC-in-Ogg）、MP4（`ilst`） | `metadata()` / `readTags()` |
-| **标签写入**（0.2.0） | MP3（ID3v2.3）、原生 FLAC、**Ogg Vorbis**（Vorbis comment）、**WAV**（LIST/INFO）与 **MP4/M4A**（ilst，0.3.4）；只写标准字段、音频数据逐位保留、原子落盘 | `writeTags()` |
+| **标签读取** | MP3（ID3v1/v2.2/2.3/2.4 + APEv2 尾标签）、FLAC（Vorbis comment + `PICTURE`）、WAV（`LIST/INFO`）、OGG（Vorbis / Opus / FLAC-in-Ogg）、MP4（`ilst`）、AIFF/AIFC（`ID3 ` 块 + `NAME`/`AUTH`/`ANNO` 文本块） | `metadata()` / `readTags()` |
+| **标签写入**（0.2.0） | MP3（ID3v2.3）、原生 FLAC、**Ogg Vorbis**（Vorbis comment）、**WAV**（LIST/INFO）、**MP4/M4A**（ilst）与 **AIFF/AIFC**（`ID3 ` 块，0.3.4）；只写标准字段、音频数据逐位保留、原子落盘 | `writeTags()` |
 | **容器探测** | 十余种容器；Ogg 精确识别到子编码（vorbis / opus / flac / speex） | `format()` |
 | **流式读取** | `FrameStream` 同步拉取；`AsyncFrameStream` 后台解码 + 有界队列背压 | `stream()` |
 | **PCM 工具** | 位深转换、WAV 打包与流式写出（RF64）；峰值 / RMS / dBFS / LUFS / 峰值包络分析（0.2.0）；重采样与声道混音（0.3.4） | `audio4cj.pcm` |
@@ -178,7 +178,7 @@ audio4cj = "0.3.3"
 
 测试套件**不依赖任何外部工具**，也不需要联网，在**源码仓库内**可完整运行：
 
-> **仓库侧全量 `cjpm test`：415 / 415 通过，`SKIPPED = 0`**
+> **仓库侧全量 `cjpm test`：419 / 419 通过，`SKIPPED = 0`**
 > （2026-12-02 实测，SDK 1.2.0；CI 另按最低支持版本 1.1.0 验证同一套用例）。
 >
 > **制品包内只带 18 个纯内存、零副作用的测试文件**（当前清单见 `cjpm.toml` 的 `include`

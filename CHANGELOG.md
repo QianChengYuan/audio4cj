@@ -59,6 +59,13 @@
   `trkn`/`disk`/`covr`；分片 MP4（`moof`）与缺 `moov` 显式拒绝。回归用例
   `Mp4IlstTagWriteTest` 锁死「写读往返、mdat 逐字节不变、二次写入替换、分片拒绝」；
   外部用 ffmpeg 验证解码写入前后 PCM 逐字节一致（stco 修正正确）。
+- **AIFF/AIFC 标签读写**：`readTags`/`writeTags` 新增 AIFF/AIFC 载体。读侧先解析
+  `ID3 ` 块（iTunes/ffmpeg 的写法），再用 `NAME`/`AUTH`/`ANNO`/`(c) ` 文本块补缺；
+  写侧把整段 ID3v2.3 包成 `ID3 ` 块（`serializeId3v23`），重建 `FORM`，`SSND` 音频块
+  逐字节保留。只有文本块的老文件照常可读，写入后以 ID3 为准、文本块仅补缺字段。
+  回归用例 `AiffTagWriteTest`：写读往返（含中文/封面）、写入前后解码逐样本一致、
+  二次写入替换旧标签、纯文本块文件兼容；外部用 ffprobe 验证标签、ffmpeg 验证
+  PCM 写入前后 SHA-256 相同。
 - **WAV `LIST/INFO` 标签写入**：`writeTags` 新增 WAV 载体。只替换 `LIST/INFO`
   （`INAM`/`IART`/`IPRD`/`ICRD`/`IGNR`/`ICMT`/`ITRK`/`IMUS`），新块插在
   `data` 之前，其余 RIFF 块与采样逐位保留，RIFF 长度字段重算；RIFF 块声明长度
@@ -138,7 +145,7 @@
   （`enca`/`encv`）改为显式拒绝而不是当明文解。
 - 回归覆盖：`BugfixRegressionTest` 增补链式 seek、多路复用、缺 EOS、跨页 comment、
   header-only 五个用例；`AlacDecodeTest` 增补视频轨在前、`stco` 前置、QuickTime `wave`、
-  verbatim 四个用例。全量 `cjpm test` **415 / 415**。
+  verbatim 四个用例。全量 `cjpm test` **419 / 419**。
 
 ## 0.3.3
 

@@ -385,7 +385,7 @@ public static func readTags(path: String): Tag
 |---|---|
 | 文件不存在 / 无权限 | `std.fs` 的 `FSException` |
 | **无法识别**的格式（探测结果为 `unknown`） | `FormatNotSupportedException` |
-| 已识别但标签读取尚未实现（当前如 APE / WavPack / AIFF 等） | `FormatNotSupportedException` |
+| 已识别但标签读取尚未实现（当前如 APE / WavPack 等） | `FormatNotSupportedException` |
 | 文件结构损坏（如 WAV 缺 fmt/data chunk） | `CorruptedFileException` |
 
 ```cangjie
@@ -414,7 +414,7 @@ main() {
 public static func writeTags(path: String, tag: Tag): Unit
 ```
 
-**写入标签 —— 支持 MP3（ID3v2.3）、FLAC、Ogg Vorbis（Vorbis comment）、WAV（LIST/INFO）与 MP4/M4A（ilst），属于「安全子集」。**
+**写入标签 —— 支持 MP3（ID3v2.3）、FLAC、Ogg Vorbis（Vorbis comment）、WAV（LIST/INFO）、MP4/M4A（ilst）与 AIFF/AIFC（`ID3 ` 块），属于「安全子集」。**
 
 安全子集的边界（违反这些保证的场景不会发生，但也请勿预期更多能力）：
 
@@ -473,7 +473,7 @@ main() {
 
 > **为什么 `extra` 不写**：它的键格式在各标签体系间有歧义（裸帧 ID、`TXXX:` 前缀、`APE:` 前缀、
 > Vorbis 的自由键名……），盲目回写会写出无法可靠归属的字段。安全子集原则：不确定的部分宁可丢弃也不写错。
-> WAV、Ogg Vorbis 与 MP4/M4A 的写入均已实现（0.3.4）：WAV 写 `LIST/INFO`、Ogg 写 Vorbis comment、
+> WAV、Ogg Vorbis、MP4/M4A 与 AIFF/AIFC 的写入均已实现（0.3.4）：WAV 写 `LIST/INFO`、Ogg 写 Vorbis comment、AIFF 写 `ID3 ` 块（`SSND` 逐字节保留）、
 > MP4 写 `ilst`；Ogg-FLAC、Ogg/Opus 与分片 MP4 仍显式拒绝。
 
 ### 3.13 `format` 与 `tracks`（M6 新增）
