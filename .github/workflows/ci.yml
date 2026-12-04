@@ -37,6 +37,7 @@ on:
     paths:
       - 'src/**'
       - 'testdata/**'
+      - 'cli/**'
       - 'cjpm.toml'
       - 'cjpm.lock'
       - '.gitattributes'
@@ -47,6 +48,7 @@ on:
     paths:
       - 'src/**'
       - 'testdata/**'
+      - 'cli/**'
       - 'cjpm.toml'
       - 'cjpm.lock'
       - '.gitattributes'
@@ -171,6 +173,26 @@ jobs:
             }
           done
 
+      # CLI 也是独立模块（`cli/cjpm.toml`），同样必须单独构建。
+      # 它比示例工程更容易腐烂：示例只调库，CLI 还涉及参数解析、WAV 写出与
+      # 标签写回，任何一处 API 语义变化都会在这里暴露。
+      - name: 构建并运行 CLI
+        run: |
+          cd cli
+          cjpm build
+          BIN=target/release/bin/main
+          "$BIN" --version
+          "$BIN" info ../testdata/mp3/mp3_mix_128k_20s.mp3
+          "$BIN" bench ../testdata/flac/flac_s16_44100_stereo.flac
+          "$BIN" decode ../testdata/wav/wav_s16_44100_stereo.wav -o "$RUNNER_TEMP/cli_out.wav" --bits 24
+          test -s "$RUNNER_TEMP/cli_out.wav"
+          "$BIN" tags ../testdata/flac/flac_tagged.flac
+          # 写回只在副本上做：testdata 是入库素材，CI 不允许改动仓库文件
+          cp ../testdata/mp3/mp3_cbr_128k.mp3 "$RUNNER_TEMP/cli_tag.mp3"
+          "$BIN" tags "$RUNNER_TEMP/cli_tag.mp3" --set title="CI 校验" --set track=2 --set tracktotal=9
+          "$BIN" tags "$RUNNER_TEMP/cli_tag.mp3" | grep -q "CI 校验"
+          echo "CLI 冒烟通过 ✓"
+
   # ============================================================
   # Windows x86_64
   # ============================================================
@@ -217,6 +239,16 @@ jobs:
 
       - name: cjpm test
         run: cjpm test --timeout-each 300s
+
+      # CLI 的入口刻意避开了 `main(args: Array<String>)`（1.2.0 的 Windows 运行时
+      # 在处理非 ASCII 参数时会抛 IllegalArgumentException）。Windows 是这个坑的
+      # 原始现场，所以在这里至少跑一次启动器，确认 `main.exe` + `audio4cj.cmd` 通路正常。
+      - name: CLI 启动器冒烟
+        run: |
+          cd cli
+          cjpm build
+          .\audio4cj.cmd --version
+          .\audio4cj.cmd info ..\testdata\mp3\mp3_mix_128k_20s.mp3
 
   # ============================================================
   # macOS Apple Silicon (arm64)

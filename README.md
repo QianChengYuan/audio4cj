@@ -13,6 +13,7 @@
 - [为什么是 audio4cj](#为什么是-audio4cj)
 - [能力矩阵](#能力矩阵)
 - [快速开始](#快速开始)
+- [命令行工具](#命令行工具)
 - [引入方式](#引入方式)
 - [六条核心契约](#六条核心契约)
 - [质量保障](#质量保障)
@@ -37,7 +38,7 @@
 | **标签读取** | MP3（ID3v1/v2.2/2.3/2.4 + APEv2 尾标签）、FLAC（Vorbis comment + `PICTURE`）、WAV（`LIST/INFO`）、OGG（Vorbis / Opus / FLAC-in-Ogg）、MP4（`ilst`）、AIFF/AIFC（`ID3 ` 块 + `NAME`/`AUTH`/`ANNO` 文本块） | `metadata()` / `readTags()` |
 | **标签写入**（0.2.0） | MP3（ID3v2.3）、原生 FLAC、**Ogg Vorbis**（Vorbis comment）、**WAV**（LIST/INFO）、**MP4/M4A**（ilst）与 **AIFF/AIFC**（`ID3 ` 块，0.3.4）；只写标准字段、音频数据逐位保留、原子落盘 | `writeTags()` |
 | **容器探测** | 十余种容器；Ogg 精确识别到子编码（vorbis / opus / flac / speex） | `format()` |
-| **流式读取** | `FrameStream` 同步拉取；`AsyncFrameStream` 后台解码 + 有界队列背压 | `stream()` |
+| **流式读取** | `FrameStream` 同步拉取；`AsyncFrameStream` 后台解码 + 有界队列背压，支持**多消费者广播**（`subscribe()`）、**暂停/恢复**（`pause()`/`resume()`）与消费者计数 | `stream()` |
 | **PCM 工具** | 位深转换、WAV 打包与流式写出（RF64）；峰值 / RMS / dBFS / LUFS / 峰值包络分析（0.2.0）；重采样与声道混音（0.3.4） | `audio4cj.pcm` |
 | **编码** | FLAC 16 位（0.1.5）/ 24 位（0.2.0）/ 流式分块编码与**立体声去相关**（0.3.4，left-side / right-side / mid-side 逐帧择优）；WAV 8/16/24/32 位、32 位浮点、流式写出与 RF64 > 4 GiB（0.3.4） | `audio4cj.encode` / `audio4cj.pcm` |
 | **内存直通**（0.2.0） | `openBytes` 对全部可解码容器免落盘；传入数组不拷贝 | `AudioFile.openBytes` |
@@ -72,6 +73,39 @@ main() {
     }
 }
 ```
+
+### 异步流：多消费者与暂停
+
+`AsyncFrameStream` 在后台线程解码，并把每块 PCM **广播**给所有消费者（各自一个有界队列），
+而不是让消费者抢同一份数据。最慢的消费者决定节奏（背压），慢到超时会被移出。
+
+```cangjie
+import audio4cj.facade.AudioFile
+import audio4cj.stream.AsyncFrameStream
+
+main() {
+    try (f = AudioFile.open("./song.mp3")) {
+        let src = f.stream()
+        try (async = AsyncFrameStream.start(src, queueCapacity: 8)) {
+            let second = async.subscribe()      // 第二个消费者，各拿全量数据
+
+            async.pause()                       // 下一次解码前生效
+            async.resume()
+
+            while (let Some(chunk) <- async.next()) {
+                // 主消费者
+            }
+            while (let Some(chunk) <- second.next()) {
+                // 跟随者：数据与主消费者完全一致
+            }
+        }
+    }
+}
+```
+
+约定：`close()` 先取消、再与后台线程汇合，最后才关底层 `FrameStream`；
+跟随者中途 `close()` 不影响别人；已结束的流上 `subscribe()` 立刻返回「已结束」的跟随者，
+不会让调用方卡死。
 
 ### 读取标签与写入标签
 
@@ -129,6 +163,20 @@ cjpm check      # 依赖与配置校验
 
 > **不需要任何 C 工具链，也没有构建顺序要求**：解码、标签、PCM 与编码全部为纯仓颉实现，
 > `cjpm build` / `cjpm test` / `cjpm check` 都不需要 C 编译器，且 `check` 与 `build` 的先后随意。
+
+### 命令行工具
+
+`cli/` 是一个独立模块（`audio4cj = { path = ".." }`），提供 `info` / `tags` / `decode` / `bench`
+四个命令，可直接当库的最短用法样板：
+
+```bash
+cd cli && cjpm build
+./audio4cj.sh info ../testdata/mp3/mp3_mix_128k_20s.mp3
+./audio4cj.sh decode ../testdata/mp3/mp3_mix_128k_20s.mp3 --float --seconds 5
+./audio4cj.sh tags ../testdata/mp3/mp3_mix_128k_20s.mp3 --set title="标题" --set track=3
+```
+
+细节与两个平台坑（非 ASCII 参数、`main.exe` 命名）见仓库内 `cli/README.md`。
 
 ## 引入方式
 

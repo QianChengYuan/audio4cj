@@ -1,0 +1,23 @@
+# ============================================================================
+# audio4cj CLI 工具 —— 独立可运行工程
+#
+# 与 examples/ 一样是**独立模块**，通过 path 依赖引入仓库根目录的 audio4cj。
+# 独立成模块而不是塞进库根目录的原因：库的 output-type 是 static（制品包），
+# 而 CLI 必须是 executable；仓颉一个顶层工程只能有一种输出类型。
+#
+# 构建/运行：
+#     cd cli && cjpm build
+#     ./target/release/bin/audio4cj info <音频文件>
+# 或：
+#     cd cli && cjpm run -- info <音频文件>
+# ============================================================================
+
+[package]
+  name = "audio4cj_cli"
+  cjc-version = "1.2.0"
+  version = "0.1.0"
+  output-type = "executable"
+  description = "audio4cj 命令行工具（info / tags / decode / bench）"
+
+[dependencies]
+  audio4cj = { path = ".." }

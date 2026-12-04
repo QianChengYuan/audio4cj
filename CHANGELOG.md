@@ -126,6 +126,25 @@
   `AudioFile.openRecorder`。回归用例 `WavStreamWriterTest` 锁死「RIFF/RF64 输出与
   `wavBytes` 逐字节一致、`ds64` 三个 64 位字段、本库读回、采样率不一致/关闭后写入/`abort`
   清理」。外部验证：ffprobe 正确报 `pcm_s16le / 48000 Hz / mono`，ffmpeg 解码 4096 帧。
+- **`AsyncFrameStream` 多消费者广播与暂停/恢复**：以前一个异步流只能有一个消费者，
+  想「边播边分析」只能自己把每块数据再分发一遍。现在 `subscribe()` 可以挂任意多个跟随者
+  （`StreamFollower`），**每个消费者各拿一份全量数据**（广播而非分工），各自一个 `queueCapacity`
+  深的有界队列；最慢的消费者决定节奏，超时 100 ms 未取走的消费者视为放弃并被移出投递，
+  不再拖慢其他人。`pause()`/`resume()`/`isPaused()` 让解码侧可临时停下（粒度是下一次解码），
+  `consumerCount()` 给出当前消费者数。`close()` 仍然先取消、再与后台线程汇合、最后关源流；
+  暂停中 `close()` 不会死锁。约定写在 [stream API 文档](docs/api/stream.md#六asyncframestream后台解码--有界队列背压)：
+  同一块 `AudioBuffer` 会发给所有消费者，**任何消费者都不得原地修改样本**。
+  回归用例 `AsyncFrameStreamTest` 增补扇出一致性、结束后订阅、跟随者中途关闭、暂停中关闭、
+  暂停恢复五个场景（11 / 11）。
+- **命令行工具 `cli/`**：独立模块（`audio4cj = { path = ".." }`）提供四个命令——
+  `info`（容器/编码/参数/轨道）、`tags`（读 + `--set 键=值` 写）、`decode`（流式转 WAV，
+  支持 8/16/24/32 位与 32 位浮点、`--seconds` 截断，失败自动删半截文件）、`bench`（× 实时）。
+  入口用 `std.env.getCommandLine()` 而不是 `main(args)`：仓颉 1.2.0 的 Windows 运行时在
+  `main(args: Array<String>)` 收到非 ASCII 参数时会抛 `Invalid unicode scalar value`，
+  走 `getCommandLine()` 后中文文件名/中文标签值正常。详见仓库内 `cli/README.md`。
+- **评估结论（AAC / Opus 解码不做）**：新增 `docs/aac-opus-decode-decision.md`，
+  把「为什么 AAC 在许可与专利上无路可走」「Opus 许可没问题但纯仓颉重写约 1.6 万行 / 3–6 人月」
+  以及触发条件、分阶段路线写清楚；对外支持范围不变（Ogg/Opus、AAC 仍不可解码）。
 
 ### 修复（2026-12-04 全量评审轮）
 

@@ -63,9 +63,11 @@ audio4cj 解决的是仓颉生态中「音频格式各自为政」的问题：�
   - [`audio4cj.core`](api/core.md) —— 异常体系、`AudioInfo` / `Track` / `CodecParameters`、`Registry<T>`
   - [`audio4cj.pcm`](api/pcm.md) —— `AudioBuffer`、位深转换与字节解析工具
   - [`audio4cj.meta`](api/meta.md) —— 统一标签模型 `Tag` 与各体系解析器
-  - [`audio4cj.stream`](api/stream.md) —— `FrameStream` 同步流式读取、`AsyncFrameStream` 异步背压、协作式取消
+  - [`audio4cj.stream`](api/stream.md) —— `FrameStream` 同步读取、`AsyncFrameStream` 异步背压 + 多消费者广播 + 暂停/恢复（见该页第六节）
   - [`audio4cj.facade`](api/facade.md) —— `AudioFile` 门面（主入口）
   - [`audio4cj.encode`](api/encode.md) —— `flacBytes`：把 `AudioBuffer` 编码为完整 FLAC 文件映像（16 / 24 位）
+- **命令行工具**（仓库 `cli/` 模块） —— `info` / `tags` / `decode` / `bench` 四个命令、构建方式与两个平台坑
+- **[AAC / Opus 解码决策](aac-opus-decode-decision.md)** —— 为什么不做、纯仓颉 Opus 的工程量分解与触发条件
 - **[依赖许可证台账](../LICENSES.md)** —— 第三方依赖的来源、许可证与审计流程
 
 ## 四、六条核心契约
@@ -154,10 +156,10 @@ try (f = AudioFile.open(path)) {
 
 | 能力 | 现状 |
 |---|---|
-| **Ogg/Opus、Ogg/Speex 的解码** | 探测层能**精确识别到子编码**（错误信息会写明 `ogg/opus` 等），但 `supported` 为 `false`，`open()` 抛出精确的不支持异常。当前可解码 **WAV / AIFF / AIFC / FLAC / MP3 / Ogg 封装的 FLAC / Ogg Vorbis / MP4-M4A 封装的 ALAC 与 MP3** |
+| **Ogg/Opus、Ogg/Speex 的解码**（Opus 的立项决策见 [aac-opus-decode-decision.md](aac-opus-decode-decision.md)） | 探测层能**精确识别到子编码**（错误信息会写明 `ogg/opus` 等），但 `supported` 为 `false`，`open()` 抛出精确的不支持异常。当前可解码 **WAV / AIFF / AIFC / FLAC / MP3 / Ogg 封装的 FLAC / Ogg Vorbis / MP4-M4A 封装的 ALAC 与 MP3** |
 | **MP3 Layer I/II** | 只支持 **Layer III**。Layer I/II 的入口校验在 `AudioFile.open()` 即抛 `FormatNotSupportedException`，**不保留半成品解码路径**（历史上那段 `iacc` 从不累加、反量化又用错误返回值，一旦入口放宽会静默解出全零 PCM；补全要重新移植整层子带分配与合成，收益与风险不成比例） |
 | **Vorbis floor 0** | 当前只实现 floor 1（Vorbis I 主流编码器的默认选择）。遇到 floor 0 的流会抛 `FormatNotSupportedException`，不会静默输出错误音频 |
-| **AAC 解码**（ADTS 与 MP4 封装） | 识别为 `aac` / `mp4` 但不支持解码（MP4 内的 **ALAC/MP3** 已可解码，AAC 的采样表与 ADTS 裸流走 `FormatNotSupportedException`）。结论：在只接受宽许可依赖的前提下**无许可干净的候选库**（候选库的许可证均不合准入线：一个属传染性许可、一个是专有许可） |
+| **AAC 解码**（ADTS 与 MP4 封装，决策与专利依据见 [aac-opus-decode-decision.md](aac-opus-decode-decision.md)） | 识别为 `aac` / `mp4` 但不支持解码（MP4 内的 **ALAC/MP3** 已可解码，AAC 的采样表与 ADTS 裸流走 `FormatNotSupportedException`）。结论：在只接受宽许可依赖的前提下**无许可干净的候选库**（候选库的许可证均不合准入线：一个属传染性许可、一个是专有许可） |
 | **隐式重采样** | 无。解码/编码都不改变采样率与声道数；需要转换时显式调用 `audio4cj.pcm.resample`（Kaiser sinc，三档质量）与 `remixChannels` / `remixFromVorbisOrder`（v0.3.4） |
 | **Speex 的注释头** | 未覆盖。Speex 的注释机制与 Vorbis comment 的两种 magic（`\x03vorbis` / `OpusTags`）都不同，`readTags` 对其返回**空 `Tag`**（不报错） |
 | **MP4 的 `moov` 位于文件中部** | 未覆盖。标签读取覆盖 `moov` 在**文件头**（faststart）与**文件尾**（主流封装工具的默认行为）两种布局；理论上 `moov` 只会在这两端，但若遇到中间布局的文件则读不到标签 |
