@@ -66,8 +66,6 @@
     # 反向断言见 scripts/release_bundle.py 的 FORBIDDEN 与「测试素材依赖检查」。
     # （实测教训：写成「include /src/test + exclude 若干具体文件」会让 cjpm bundle
     #  在打包阶段 OOM；`--skip-lint` 也一样，整目录排除则不触发 —— 故不采用那种写法。）
-    "/src/test/aiff_decode_test.cj",
-    "/src/test/aiff_tag_write_test.cj",
     "/src/test/audio_buffer_test.cj",
     "/src/test/audio_file_test.cj",
     "/src/test/exception_test.cj",
