@@ -5,6 +5,7 @@ import audio4cj.stream.AsyncFrameStream
 import audio4cj.core.Audio4CjException
 import std.fs.*
 import std.collection.ArrayList
+import std.sync.*
 
 /* ============================================================================
  * AsyncFrameStream 测试 —— 开发文档 §10 M5（有界队列背压）
@@ -223,6 +224,176 @@ class AsyncFrameStreamTest {
 
         try (f = AudioFile.open(path)) {
             try (s = AsyncFrameStream.start(f.stream())) {
+                var frames: Int64 = 0
+                while (let Some(buf) <- s.next()) {
+                    frames += buf.frameCount
+                }
+                @Assert(frames == n)
+                @Assert(s.isEnded())
+            }
+        }
+
+        remove(path)
+    }
+
+    // ------------------------------------------------------------------
+    // 多消费者（广播扇出）
+    // ------------------------------------------------------------------
+
+    /// 三个消费者（主 + 2 跟随者）收到同一份块序列：块数/帧数/末样本一致。
+    ///
+    /// 素材刻意取 2 块（50000 帧 < 2×32768），使生产者不会因队列满而阻塞 ——
+    /// 这样「先读完主消费者、再依次读跟随者」是确定性的，不会死锁。
+    @TestCase
+    func fanoutConsumersReceiveIdenticalChunks() {
+        let n: Int64 = 50000
+        let path = asyncWrite("a4cj_async_fanout.wav", asyncBuildWav(n))
+
+        try (f = AudioFile.open(path)) {
+            try (s = AsyncFrameStream.start(f.stream(), queueCapacity: 4)) {
+                let f1 = s.subscribe(queueCapacity: 4)
+                let f2 = s.subscribe(queueCapacity: 4)
+                @Assert(s.consumerCount() == 3)
+
+                var chunks: Int64 = 0
+                var frames: Int64 = 0
+                var last: Float32 = 0.0
+                while (let Some(buf) <- s.next()) {
+                    if (buf.sampleCount > 0) {
+                        last = buf.samples[buf.sampleCount - 1]
+                    }
+                    frames += buf.frameCount
+                    chunks += 1
+                }
+                @Assert(frames == n)
+                @Assert(s.isEnded())
+
+                // 跟随者 A
+                var aChunks: Int64 = 0
+                var aFrames: Int64 = 0
+                var aLast: Float32 = 0.0
+                while (let Some(b) <- f1.next()) {
+                    if (b.sampleCount > 0) {
+                        aLast = b.samples[b.sampleCount - 1]
+                    }
+                    aFrames += b.frameCount
+                    aChunks += 1
+                }
+
+                // 跟随者 B
+                var bChunks: Int64 = 0
+                var bFrames: Int64 = 0
+                var bLast: Float32 = 0.0
+                while (let Some(c) <- f2.next()) {
+                    if (c.sampleCount > 0) {
+                        bLast = c.samples[c.sampleCount - 1]
+                    }
+                    bFrames += c.frameCount
+                    bChunks += 1
+                }
+
+                @Assert(aChunks == chunks)
+                @Assert(bChunks == chunks)
+                @Assert(aFrames == n)
+                @Assert(bFrames == n)
+                @Assert(aLast == last)
+                @Assert(bLast == last)
+                @Assert(f1.isEnded())
+                @Assert(f2.isEnded())
+            }
+        }
+
+        remove(path)
+    }
+
+    /// 流结束后再订阅：新消费者应立即拿到 None，而不是永久阻塞。
+    @TestCase
+    func subscribeAfterEndReturnsEndedFollower() {
+        let n: Int64 = 50000
+        let path = asyncWrite("a4cj_async_sub_end.wav", asyncBuildWav(n))
+
+        try (f = AudioFile.open(path)) {
+            try (s = AsyncFrameStream.start(f.stream(), queueCapacity: 4)) {
+                while (let Some(_) <- s.next()) {
+                    ()
+                }
+                @Assert(s.isEnded())
+
+                let late = s.subscribe()
+                let got = late.next()
+                @Assert(got.isNone())
+                @Assert(late.isEnded())
+            }
+        }
+
+        remove(path)
+    }
+
+    /// 跟随者中途关闭：生产者跳过它继续跑完，主消费者不丢帧、不死锁。
+    ///
+    /// 这里用 4 块素材 + 容量 2，确保生产者**会**因为跟随者队列满而阻塞过；
+    /// 关闭后它必须靠超时+放弃标记解除阻塞，否则主消费者永远等不到结尾。
+    @TestCase
+    func followerCloseDoesNotBlockProducer() {
+        let n: Int64 = 120000
+        let path = asyncWrite("a4cj_async_follower_close.wav", asyncBuildWav(n))
+
+        try (f = AudioFile.open(path)) {
+            try (s = AsyncFrameStream.start(f.stream(), queueCapacity: 2)) {
+                let follower = s.subscribe(queueCapacity: 2)
+                follower.close()
+                @Assert(follower.isClosed())
+
+                var frames: Int64 = 0
+                while (let Some(buf) <- s.next()) {
+                    frames += buf.frameCount
+                }
+                @Assert(frames == n)
+                @Assert(s.isEnded())
+                @Assert(s.consumerCount() == 0)
+            }
+        }
+
+        remove(path)
+    }
+
+    // ------------------------------------------------------------------
+    // 暂停 / 恢复
+    // ------------------------------------------------------------------
+
+    /// 暂停状态下 close()：生产者必须在若干轮询周期内退出汇合，不得死锁。
+    @TestCase
+    func pauseThenCloseDoesNotDeadlock() {
+        let path = asyncWrite("a4cj_async_pause_close.wav", asyncBuildWav(200000))
+
+        try (f = AudioFile.open(path)) {
+            let s = AsyncFrameStream.start(f.stream(), queueCapacity: 2)
+            s.pause()
+            @Assert(s.isPaused())
+
+            // 若实现有缺陷（关闭不解除暂停），这里会永久挂起。
+            s.close()
+            @Assert(s.isClosed())
+            @Assert(!s.isPaused())
+        }
+
+        remove(path)
+    }
+
+    /// 暂停 → 恢复后仍能完整读完，且帧数不变（暂停不得丢块/错位）。
+    @TestCase
+    func pauseResumeThenFullRead() {
+        let n: Int64 = 100000
+        let path = asyncWrite("a4cj_async_pause_resume.wav", asyncBuildWav(n))
+
+        try (f = AudioFile.open(path)) {
+            try (s = AsyncFrameStream.start(f.stream(), queueCapacity: 2)) {
+                s.pause()
+                @Assert(s.isPaused())
+                sleep(Duration.millisecond * 30) // 让生产者停在暂停点
+                s.resume()
+                @Assert(!s.isPaused())
+
                 var frames: Int64 = 0
                 while (let Some(buf) <- s.next()) {
                     frames += buf.frameCount

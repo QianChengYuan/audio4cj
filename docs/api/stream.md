@@ -5,7 +5,7 @@
 > 本包提供两种流：
 >
 > - **`FrameStream`** —— 同步拉取（调用 `next()` 时才解码），单线程使用；
-> - **`AsyncFrameStream`** —— 后台线程解码 + 有界队列背压，解码与消费并行（见第六节）。
+> - **`AsyncFrameStream`** —— 后台线程解码 + 有界队列背压，解码与消费并行；支持多消费者广播与暂停/恢复（见第六节）。
 >
 > ```cangjie
 > import audio4cj.stream.FrameStream
@@ -240,6 +240,24 @@ main() {
 public class AsyncFrameStream <: Resource {
     public static func start(source: FrameStream, queueCapacity!: Int64 = 8): AsyncFrameStream
 
+    // 主消费者
+    public func next(): ?AudioBuffer
+
+    // 多消费者：每个跟随者各拿一份全量数据
+    public func subscribe(queueCapacity!: Int64 = 8): StreamFollower
+    public func consumerCount(): Int64
+
+    // 暂停 / 恢复
+    public func pause(): Unit
+    public func resume(): Unit
+    public func isPaused(): Bool
+
+    public func isEnded(): Bool
+    public func isClosed(): Bool
+    public func close(): Unit
+}
+
+public class StreamFollower <: Resource {
     public func next(): ?AudioBuffer
     public func isEnded(): Bool
     public func isClosed(): Bool
@@ -249,18 +267,34 @@ public class AsyncFrameStream <: Resource {
 
 | 成员 | 说明 |
 |---|---|
-| `start(source, queueCapacity)` | 创建并**立即开始**后台解码。`queueCapacity` 是队列容量（块数），即「允许生产者超前解码多少块」，也就是**内存上限**；必须为正，否则抛 `Audio4CjException` |
-| `next()` | 阻塞取下一条分块。返回 `None` **严格且仅表示**流已结束（正常读完或被取消）。对已关闭的流调用会抛 `ClosedResourceException`（`Audio4CjException` 的子类） |
+| `start(source, queueCapacity)` | 创建并**立即开始**后台解码。`queueCapacity` 是主消费者队列容量（块数），即「允许生产者超前解码多少块」，也就是**内存上限**；必须为正，否则抛 `Audio4CjException` |
+| `next()` | 主消费者阻塞取下一条分块。返回 `None` **严格且仅表示**流已结束（正常读完或被取消）。对已关闭的流调用会抛 `ClosedResourceException`（`Audio4CjException` 的子类） |
+| `subscribe(queueCapacity)` | 新增一个**跟随者**，从此刻起接收后续所有分块。返回 `StreamFollower`，它自己也有一个 `queueCapacity` 深的队列。对已关闭的流调用抛 `ClosedResourceException`；对**已结束**的流调用不会抛，而是返回一个 `next()` 立刻给出 `None` 的跟随者 |
+| `consumerCount()` | 当前消费者数（主消费者 + 未放弃的跟随者）；流结束后为 `0` |
+| `pause()` / `resume()` | 暂停/恢复**解码侧**（下一次解码前生效）。`pause()` 不清空任何队列、不阻塞，重复调用幂等 |
+| `isPaused()` | 是否处于暂停；`close()` 会顺带解除暂停，关闭后恒为 `false` |
+| `Follower.next()` | 与主 `next()` 语义相同；该跟随者被关闭后抛 `ClosedResourceException` |
 | `isEnded()` / `isClosed()` | 状态查询 |
 | `close()` | 请求取消源流 → **等待后台线程退出** → 关闭源流（**幂等**） |
 
 ### 6.2 三条不变式
 
-1. **内存有界**：任何时刻队列中最多 `queueCapacity` 块，生产者无法超前解码；
-2. **结束语义与 `FrameStream` 一致**：`next()` 返回 `None` 只表示结束，错误一律抛异常；
+1. **内存有界**：每个消费者队列最多 `queueCapacity` 块，生产者无法超前解码；
+2. **结束语义与 `FrameStream` 一致**：`next()` 返回 `None` 只表示结束，错误一律抛异常（每个消费者都会收到同一个异常）；
 3. **`close()` 必定汇合**：它会等待后台线程**真正退出**。仓颉的主线程退出会杀死未完成的子线程，不汇合会导致解码被静默截断。
 
-### 6.3 用法
+### 6.3 广播，不是分工
+
+多个消费者**不是**从同一队列里抢块，而是**每个消费者各有一份队列，收到完全相同的数据**：
+
+- 主消费者用 `next()`，跟随者用 `subscribe()` 得到；
+- 数据是**同一份** `AudioBuffer`（同一组样本数组）→ **任何消费者都不得原地修改样本**；需要改动就自己 `copyInto` 出一份；
+- 节奏由**最慢的消费者**决定：生产者对每个队列逐个投递，某个队列满了就等它；等待超过 100 ms 仍进不去，该消费者视为**已放弃**（通常因为它自己 `close()` 了），被移出投递列表，不再拖慢别人；
+- 流结束时每个消费者都会收到 `None` 哨兵；主消费者读到哨兵后即被标记放弃，不再参与后续投递。
+
+### 6.4 用法
+
+单消费者（最常用）：
 
 ```cangjie
 import audio4cj.facade.AudioFile
@@ -279,13 +313,50 @@ main() {
 }
 ```
 
-### 6.4 何时该用
+多消费者（例如「边播边分析」：播放线程与频谱分析线程各拿全量数据）：
+
+```cangjie
+try (s = AsyncFrameStream.start(f.stream(), queueCapacity: 8)) {
+    let analyzer = s.subscribe(queueCapacity: 4)
+    // 生产者线程
+    spawn {
+        while (let Some(chunk) <- analyzer.next()) {
+            // 分析；改样本前先复制
+        }
+    }
+    while (let Some(chunk) <- s.next()) {
+        // 播放
+    }
+}
+```
+
+### 6.5 暂停 / 恢复
+
+`pause()` 作用于**解码侧**：后台线程在「取下一块之前」检查暂停标志，因此
+
+- 暂停是**协作式、粒度是下一次解码**：调用返回时可能还有一块正在解码（最多一块进入队列）；
+- 队列里已有的块**不会**被清掉，消费者可以继续把积压读完；
+- 典型用途：设备缓冲已满时暂停，避免无谓解码；UI 暂停播放时停掉解码线程。
+
+```cangjie
+s.pause()
+// ... 处理别的事；后台不再产生新块
+s.resume()
+```
+
+> `pause()` 之后直接 `close()` 是安全的：`close()` 优先解除暂停再去汇合，不会死锁。
+
+### 6.6 何时该用
 
 | 场景 | 建议 |
 |---|---|
 | 消费很快（只统计帧数、求和） | 用 `FrameStream` 即可，异步化没有收益 |
 | 消费较慢（编码写出、重采样、推送到设备） | 用 `AsyncFrameStream`，让解码与消费并行 |
-| 需要严格控制内存 | 把 `queueCapacity` 调小（最小 `1`，即最严格的背压） |
+| 一份数据要喂给多个处理链 | 用 `subscribe()` 做广播；不要让多个线程抢同一个流 |
+| 需要严格控制内存 | 把 `queueCapacity` 调小（最小 `1`，即最严格的背压）；消费者越多，总内存上限 ≈ Σ 各队列容量 |
+| 需要临时停止解码 | `pause()` / `resume()`；不要用「不调用 `next()`」代替，那会让生产者卡在入队处 |
 
 > **所有权提示**：`source` 的所有权转交 `AsyncFrameStream`，`close()` 会一并关闭源流（进而关闭底层 reader）。
 > 因此**不要**在传入之后再使用原 `AudioFile` 的数据方法。
+>
+> **线程提示**：主消费者与每个跟随者应各自只在**一个**线程里调用 `next()`；`subscribe()`、`pause()`、`resume()`、`close()` 可在任意线程调用。
